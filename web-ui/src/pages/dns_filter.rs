@@ -104,9 +104,10 @@ fn mismatch_message(blocky_enabled: bool, mode: DnsmasqUpstreamMode) -> Option<&
 /// Add `domain` to the custom allowlist of the first group that `client` uses:
 /// its own entry when it has one, otherwise the `default` entry. Returns the
 /// group's name. Client selectors that are networks are not matched here, so a
-/// client covered only by a network entry gets the `default` group.
+/// client covered only by a network entry gets the `default` group. A trailing
+/// dot (the DNS root form that the query log shows) is dropped first.
 fn allow_domain(config: &mut BlockyConfig, client: &str, domain: &str) -> Result<String, String> {
-    let domain = domain.trim();
+    let domain = domain.trim().trim_end_matches('.');
     if domain.is_empty() || domain.contains(char::is_whitespace) {
         return Err("the domain must not be empty or contain spaces".to_string());
     }
@@ -1272,6 +1273,10 @@ mod tests {
         allow_domain(&mut config, "192.168.1.20", "tracker.example").unwrap();
         assert_eq!(config.groups[1].custom_allow.len(), 1);
 
+        // The query log shows the fully qualified form with a trailing dot.
+        allow_domain(&mut config, "192.168.1.20", "sentry.io.").unwrap();
+        assert_eq!(config.groups[1].custom_allow[1], "sentry.io");
+
         assert_eq!(
             allow_domain(&mut config, "10.0.0.9", "news.example").unwrap(),
             "ads"
@@ -1287,6 +1292,7 @@ mod tests {
         let mut config = BlockyConfig::default();
         assert!(allow_domain(&mut config, "10.0.0.9", "two words").is_err());
         assert!(allow_domain(&mut config, "10.0.0.9", "  ").is_err());
+        assert!(allow_domain(&mut config, "10.0.0.9", ".").is_err());
 
         config.client_groups.clear();
         assert!(allow_domain(&mut config, "10.0.0.9", "news.example").is_err());

@@ -255,6 +255,32 @@ pub struct ComponentDiff {
     pub error: Option<String>,
 }
 
+/// One generated configuration file of a component, as the next apply would
+/// write it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigFilePreview {
+    /// Path the file is written to, or a label for output that is loaded
+    /// without a file (the nftables ruleset, `tc` commands).
+    pub path: String,
+    pub content: String,
+}
+
+/// The files one component generates. `error` is set when the configuration
+/// could not be generated, in which case `files` is empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentPreview {
+    pub component: Component,
+    pub files: Vec<ConfigFilePreview>,
+    pub error: Option<String>,
+}
+
+/// For `GET /config-preview`: everything the live configuration would deploy,
+/// without writing to disk. Components appear in [`Component::ALL`] order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigPreviewResponse {
+    pub components: Vec<ComponentPreview>,
+}
+
 /// Snapshot id each component was compared against, if any.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentBaselines {

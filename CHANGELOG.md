@@ -4,6 +4,9 @@ All notable changes to Keystone are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Changed
+- The Networkd Preview page is now Config Preview. It shows every file the saved configuration would deploy, for networkd, the firewall, DNS and DHCP, the web server, DNS filtering, Wi-Fi, UPnP and traffic shaping, grouped by component. `GET /networkd-preview` is replaced by `GET /config-preview`.
+
 ## [0.5.0] - 2026-10-22
 
 The first minor release since the 0.4 series. It adds no new router features; it makes the project ready to share: documentation, CI and dependency hygiene.

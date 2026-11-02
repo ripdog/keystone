@@ -1481,12 +1481,6 @@ pub struct NetworkdFilePreview {
     pub content: String,
 }
 
-/// Response containing networkd file previews
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NetworkdPreviewResponse {
-    pub files: Vec<NetworkdFilePreview>,
-}
-
 // ============================================================================
 // Legacy Types (kept for compatibility)
 // ============================================================================

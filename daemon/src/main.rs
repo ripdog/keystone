@@ -292,7 +292,6 @@ async fn main() -> anyhow::Result<()> {
         .route(ConfirmNetworkd::PATH, post(confirm_networkd))
         .route("/networkd/rollback", post(rollback_networkd))
         .route("/networkd/status", get(networkd_status))
-        .route("/networkd-preview", get(networkd_preview))
         .route("/managed-interfaces", get(get_managed_interfaces))
         .route(SaveManagedInterfaces::PATH, post(save_managed_interfaces))
         .route("/interface-config", get(get_interface_configs))
@@ -708,7 +707,7 @@ fn is_blocked_before_setup(path: &str) -> bool {
         || path == "/clients"
         || path == "/apply-networkd"
         || path == "/apply-all"
-        || path == "/networkd-preview"
+        || path == "/config-preview"
         || (path.starts_with("/interfaces/")
             && (path.ends_with("/renew")
                 || path.ends_with("/reconfigure")
@@ -1616,15 +1615,6 @@ pub(crate) async fn networkd_preview_files(
     }
 
     Ok(files)
-}
-
-/// GET /networkd-preview - Preview networkd files without writing to disk
-async fn networkd_preview(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<keystone_core::NetworkdPreviewResponse>, AppError> {
-    debug!("Generating networkd preview");
-    let files = networkd_preview_files(&state.db).await?;
-    Ok(Json(keystone_core::NetworkdPreviewResponse { files }))
 }
 
 /// POST /apply-networkd - Write interface configs to networkd and reload

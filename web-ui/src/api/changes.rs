@@ -3,9 +3,9 @@
 use keystone_core::ApplyAllResponse;
 use keystone_core::api::{CreateSnapshot, DiscardChanges, RestoreSnapshot};
 use keystone_core::changes::{
-    Component, ComponentSelectionRequest, CreateSnapshotRequest, DiscardChangesResponse,
-    PendingChangesResponse, RestoreSnapshotResponse, SnapshotListResponse, SnapshotResponse,
-    SnapshotSummary,
+    Component, ComponentSelectionRequest, ConfigPreviewResponse, CreateSnapshotRequest,
+    DiscardChangesResponse, PendingChangesResponse, RestoreSnapshotResponse, SnapshotListResponse,
+    SnapshotResponse, SnapshotSummary,
 };
 
 use super::client::{call, call_with, get, get_bytes, post_empty, post_raw};
@@ -13,6 +13,12 @@ use super::client::{call, call_with, get, get_bytes, post_empty, post_raw};
 /// Generated configuration that differs from the last applied state
 pub async fn fetch_pending_changes(token: &str) -> Result<PendingChangesResponse, String> {
     get("/api/changes/pending", token).await
+}
+
+/// Every file the live configuration would deploy, generated without writing
+/// to disk
+pub async fn get_config_preview(token: &str) -> Result<ConfigPreviewResponse, String> {
+    get("/api/config-preview", token).await
 }
 
 /// Apply every component that has pending changes, in one request

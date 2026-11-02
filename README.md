@@ -41,7 +41,7 @@ Keystone turns a spare x86 box into a home or small-office router with a browser
 
 | | |
 |---|---|
-| **Networking** | Physical interfaces, VLANs and bridges (convert a LAN port to a bridge in one step); static addressing, DHCPv4/v6 and IPv6 prefix delegation; Wi-Fi access point (hostapd); mDNS (`<host>.local`); live networkd preview |
+| **Networking** | Physical interfaces, VLANs and bridges (convert a LAN port to a bridge in one step); static addressing, DHCPv4/v6 and IPv6 prefix delegation; Wi-Fi access point (hostapd); mDNS (`<host>.local`); config preview of every generated file |
 | **Firewall** | Zone-based nftables: zones, zone forwards, input and forward rules, address/port groups, DNAT port forwards (individually switchable), NAT with hairpin support, DNS redirect enforcement, UPnP / NAT-PMP |
 | **Firewall tooling** | Rule-set preview, packet tester, live log and connection tracking viewer |
 | **DNS & DHCP** | dnsmasq: DHCP ranges, static and active leases, DHCP options, host/CNAME records, address overrides. Optional [Blocky](https://github.com/0xERR0R/blocky) for ad-blocking and encrypted upstreams, with a query log |

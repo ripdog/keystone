@@ -21,9 +21,10 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use keystone_core::api::{CreateSnapshot, DiscardChanges, Endpoint, Req, Res, RestoreSnapshot};
 use keystone_core::changes::{
-    AwaitingConfirmation, Component, ComponentBaselines, ComponentDiff, DiscardChangesResponse,
-    FileChangeStatus, FileDiff, PendingChangesResponse, RestoreSnapshotResponse,
-    SnapshotListResponse, SnapshotResponse, SnapshotSummary,
+    AwaitingConfirmation, Component, ComponentBaselines, ComponentDiff, ComponentPreview,
+    ConfigFilePreview, ConfigPreviewResponse, DiscardChangesResponse, FileChangeStatus, FileDiff,
+    PendingChangesResponse, RestoreSnapshotResponse, SnapshotListResponse, SnapshotResponse,
+    SnapshotSummary,
 };
 use similar::TextDiff;
 use tracing::{debug, info};
@@ -139,6 +140,30 @@ async fn generate_side(component: Component, db: &Database) -> Result<Generated,
     generate(component, db)
         .await
         .map_err(|error| format!("{error:#}"))
+}
+
+/// Every file the live configuration would deploy, per component. A component
+/// that cannot be generated reports its error instead of failing the request.
+pub(crate) async fn config_preview(db: &Database) -> ConfigPreviewResponse {
+    let mut components = Vec::with_capacity(Component::ALL.len());
+    for component in Component::ALL {
+        let (files, error) = match generate_side(component, db).await {
+            Ok(generated) => (
+                generated
+                    .into_iter()
+                    .map(|(path, content)| ConfigFilePreview { path, content })
+                    .collect(),
+                None,
+            ),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        components.push(ComponentPreview {
+            component,
+            files,
+            error,
+        });
+    }
+    ConfigPreviewResponse { components }
 }
 
 /// Build the diff of one component. `old` is the baseline side and `new` the
@@ -513,6 +538,7 @@ async fn summarize(db: &Database, info: &SnapshotInfo) -> SnapshotSummary {
 pub(crate) fn changes_routes(state: ChangesState) -> Router<Arc<crate::AppState>> {
     Router::new()
         .route("/changes/pending", get(get_pending_changes))
+        .route("/config-preview", get(get_config_preview))
         .route(DiscardChanges::PATH, post(discard_changes_route))
         .route("/snapshots", get(list_snapshots_route))
         .route(CreateSnapshot::PATH, post(create_snapshot_route))
@@ -536,6 +562,11 @@ async fn get_pending_changes(
     debug!("Computing pending configuration changes");
     let live = state.firewall.awaiting_confirmation().await;
     Ok(Json(pending_changes(&state.db, &live).await?))
+}
+
+async fn get_config_preview(State(state): State<ChangesState>) -> Json<ConfigPreviewResponse> {
+    debug!("Generating configuration preview");
+    Json(config_preview(&state.db).await)
 }
 
 async fn discard_changes_route(
@@ -793,6 +824,46 @@ mod tests {
             .find(|diff| diff.component == component)
             .unwrap()
             .changed
+    }
+
+    #[tokio::test]
+    async fn config_preview_lists_every_component_with_the_generated_files() {
+        let scratch = Scratch::new();
+        let db = open(&scratch).await;
+        set_dnsmasq_cache_size(&db, 4321).await;
+
+        let preview = config_preview(&db).await;
+        let listed: Vec<Component> = preview.components.iter().map(|c| c.component).collect();
+        assert_eq!(listed, Component::ALL.to_vec());
+        for component in &preview.components {
+            assert_eq!(
+                component.error, None,
+                "{} failed to generate",
+                component.component
+            );
+        }
+
+        let dnsmasq = preview
+            .components
+            .iter()
+            .find(|c| c.component == Component::Dnsmasq)
+            .unwrap();
+        let conf = dnsmasq
+            .files
+            .iter()
+            .find(|file| file.path == crate::dnsmasq::DNSMASQ_CONFIG_PATH)
+            .expect("dnsmasq.conf is previewed");
+        assert!(conf.content.contains("cache-size=4321"));
+        assert!(
+            preview
+                .components
+                .iter()
+                .find(|c| c.component == Component::Firewall)
+                .unwrap()
+                .files
+                .iter()
+                .any(|file| file.path == FIREWALL_RULESET_LABEL)
+        );
     }
 
     #[tokio::test]

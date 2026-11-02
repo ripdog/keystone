@@ -336,12 +336,12 @@ pub const NAV_ITEMS: &[NavItem] = &[
         "upnp nat-pmp pcp igd port mapping game console",
     ),
     page(
-        "Networkd Preview",
-        "/networkd-preview",
+        "Config Preview",
+        "/config-preview",
         SECURITY,
         "",
         "network",
-        "systemd-networkd preview generated config",
+        "config preview generated files networkd nftables dnsmasq caddy blocky hostapd miniupnpd sqm",
     ),
     page(
         "Network tools",

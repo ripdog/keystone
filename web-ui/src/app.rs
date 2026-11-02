@@ -6,11 +6,10 @@
 use crate::api;
 use crate::components::{AppLayout, LoginPage, clear_stored_token, get_stored_token};
 use crate::pages::{
-    BridgesPage, CaddyPage, ClientsPage, DashboardPage, DiagnosticsCapturePage,
+    BridgesPage, CaddyPage, ClientsPage, ConfigPreviewPage, DashboardPage, DiagnosticsCapturePage,
     DiagnosticsLogsPage, DiagnosticsToolsPage, DnsFilterPage, DnsmasqPage, FirewallPage,
-    HistoryPage, InterfaceEditPage, InterfacesPage, NetworkdPreviewPage, ServiceDetailPage,
-    ServicesPage, SettingsPage, SqmPage, SshPage, StatusPage, UpnpPage, VlansPage, WirelessPage,
-    WizardPage,
+    HistoryPage, InterfaceEditPage, InterfacesPage, ServiceDetailPage, ServicesPage, SettingsPage,
+    SqmPage, SshPage, StatusPage, UpnpPage, VlansPage, WirelessPage, WizardPage,
 };
 use keystone_core::SystemState;
 use leptos::prelude::*;
@@ -227,9 +226,9 @@ pub fn App() -> impl IntoView {
                                 }
                             />
                             <Route
-                                path=path!("/networkd-preview")
+                                path=path!("/config-preview")
                                 view=move || view! {
-                                    <NetworkdPreviewPage
+                                    <ConfigPreviewPage
                                         auth_token=auth_token
                                         on_unauthorized=on_unauthorized
                                     />

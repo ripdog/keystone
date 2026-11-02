@@ -5,10 +5,10 @@ use keystone_core::api::{
 };
 use keystone_core::{
     ConvertToBridgeRequest, ConvertToBridgeResponse, InterfaceConfig, InterfaceConfigResponse,
-    ManagedInterface, ManagedInterfacesResponse, NetworkdPreviewResponse, RenameInterfaceRequest,
-    RenameInterfaceResponse, RenewInterfaceResponse, ResetDhcpSessionRequest,
-    ResetDhcpSessionResponse, SaveInterfaceConfigRequest, SaveInterfaceConfigResponse,
-    SaveManagedInterfacesRequest, SaveManagedInterfacesResponse, SystemState,
+    ManagedInterface, ManagedInterfacesResponse, RenameInterfaceRequest, RenameInterfaceResponse,
+    RenewInterfaceResponse, ResetDhcpSessionRequest, ResetDhcpSessionResponse,
+    SaveInterfaceConfigRequest, SaveInterfaceConfigResponse, SaveManagedInterfacesRequest,
+    SaveManagedInterfacesResponse, SystemState,
 };
 
 use super::client::{call, call_with, get, post_empty};
@@ -79,11 +79,6 @@ pub async fn reconfigure_interface(
     name: &str,
 ) -> Result<RenewInterfaceResponse, String> {
     post_empty(&format!("/api/interfaces/{name}/reconfigure"), token).await
-}
-
-/// Get networkd configuration preview without writing to disk
-pub async fn get_networkd_preview(token: &str) -> Result<NetworkdPreviewResponse, String> {
-    get("/api/networkd-preview", token).await
 }
 
 /// Give a physical interface a persistent custom name and apply the result.

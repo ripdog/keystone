@@ -115,6 +115,20 @@ pub enum Commands {
     #[command(subcommand)]
     Dnsmasq(DnsmasqCommands),
 
+    /// Show the configuration files the saved settings would deploy
+    ///
+    /// Nothing is written to disk. Omit COMPONENT to show every component:
+    /// networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq or caddy.
+    Preview {
+        /// Show only this component (e.g. `keystonectl preview dnsmasq`)
+        #[arg(value_parser = parse_component)]
+        component: Option<Component>,
+
+        /// JWT token for authentication (reads from file if not provided)
+        #[arg(short, long, env = "KEYSTONE_TOKEN")]
+        token: Option<String>,
+    },
+
     /// Show configuration changes that have not been applied yet
     Changes {
         /// JWT token for authentication (reads from file if not provided)
@@ -324,13 +338,6 @@ pub enum FirewallCommands {
     /// Manage global firewall settings
     #[command(subcommand)]
     Settings(SettingsCommands),
-
-    /// Preview generated nftables ruleset
-    Preview {
-        /// JWT token for authentication
-        #[arg(short, long, env = "KEYSTONE_TOKEN")]
-        token: Option<String>,
-    },
 
     /// Apply firewall configuration (with 60s rollback timeout)
     Apply {
@@ -797,13 +804,6 @@ pub enum DnsmasqCommands {
 
     /// View current active DHCP leases
     ActiveLeases {
-        /// JWT token for authentication
-        #[arg(short, long, env = "KEYSTONE_TOKEN")]
-        token: Option<String>,
-    },
-
-    /// Preview generated dnsmasq config file
-    Preview {
         /// JWT token for authentication
         #[arg(short, long, env = "KEYSTONE_TOKEN")]
         token: Option<String>,

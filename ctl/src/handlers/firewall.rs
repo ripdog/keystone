@@ -381,12 +381,6 @@ pub async fn handle_firewall_command(
             }
         },
 
-        FirewallCommands::Preview { token } => {
-            let authed = client.authed(get_token(token)?);
-            let response: FirewallPreviewResponse = authed.get("/firewall/preview").await?;
-            output(cli_json, &response, pretty::firewall_preview);
-        }
-
         FirewallCommands::Apply { token, confirm } => {
             let authed = client.authed(get_token(token)?);
             let request = FirewallApplyRequest {};

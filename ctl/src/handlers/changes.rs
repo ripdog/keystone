@@ -5,9 +5,9 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use keystone_core::api::{DiscardChanges, Endpoint, RestoreSnapshot};
 use keystone_core::changes::{
-    Component, ComponentSelectionRequest, CreateSnapshotRequest, DiscardChangesResponse,
-    MAX_SNAPSHOT_UPLOAD_BYTES, PendingChangesResponse, RestoreSnapshotResponse,
-    SnapshotListResponse, SnapshotResponse,
+    Component, ComponentSelectionRequest, ConfigPreviewResponse, CreateSnapshotRequest,
+    DiscardChangesResponse, MAX_SNAPSHOT_UPLOAD_BYTES, PendingChangesResponse,
+    RestoreSnapshotResponse, SnapshotListResponse, SnapshotResponse,
 };
 
 use crate::client::DaemonClient;
@@ -18,6 +18,29 @@ use crate::token::get_token;
 
 fn selection(components: Vec<Component>) -> Option<Vec<Component>> {
     (!components.is_empty()).then_some(components)
+}
+
+pub async fn handle_preview_command(
+    client: &DaemonClient,
+    cli_json: bool,
+    token: Option<String>,
+    component: Option<Component>,
+) -> Result<()> {
+    let authed = client.authed(get_token(token)?);
+    let mut response: ConfigPreviewResponse = authed.get("/config-preview").await?;
+    retain_component(&mut response, component);
+    output(cli_json, &response, pretty::config_preview);
+    if response.components.iter().any(|c| c.error.is_some()) {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Keep only `component` when one is given.
+fn retain_component(response: &mut ConfigPreviewResponse, component: Option<Component>) {
+    if let Some(component) = component {
+        response.components.retain(|c| c.component == component);
+    }
 }
 
 pub async fn handle_changes_command(
@@ -154,6 +177,7 @@ mod tests {
     use super::*;
     use crate::commands::{Cli, Commands};
     use clap::Parser;
+    use keystone_core::changes::ComponentPreview;
 
     #[test]
     fn restore_and_discard_take_repeatable_components() {
@@ -202,6 +226,49 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn preview_takes_an_optional_component_as_its_argument() {
+        let cli = Cli::try_parse_from(["keystonectl", "preview", "dnsmasq"]).unwrap();
+        let Some(Commands::Preview { component, .. }) = cli.command else {
+            panic!("expected preview");
+        };
+        assert_eq!(component, Some(Component::Dnsmasq));
+
+        let cli = Cli::try_parse_from(["keystonectl", "preview"]).unwrap();
+        let Some(Commands::Preview { component, .. }) = cli.command else {
+            panic!("expected preview");
+        };
+        assert_eq!(component, None);
+
+        assert!(Cli::try_parse_from(["keystonectl", "preview", "wifi"]).is_err());
+        // The per-service subcommands were folded into `preview`.
+        assert!(Cli::try_parse_from(["keystonectl", "dnsmasq", "preview"]).is_err());
+        assert!(Cli::try_parse_from(["keystonectl", "firewall", "preview"]).is_err());
+    }
+
+    #[test]
+    fn preview_filter_keeps_only_the_requested_component() {
+        let preview = || ConfigPreviewResponse {
+            components: Component::ALL
+                .iter()
+                .map(|&component| ComponentPreview {
+                    component,
+                    files: Vec::new(),
+                    error: None,
+                })
+                .collect(),
+        };
+
+        let mut all = preview();
+        retain_component(&mut all, None);
+        assert_eq!(all.components.len(), Component::ALL.len());
+
+        let mut one = preview();
+        retain_component(&mut one, Some(Component::Caddy));
+        assert_eq!(one.components.len(), 1);
+        assert_eq!(one.components[0].component, Component::Caddy);
     }
 
     #[test]

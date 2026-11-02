@@ -6,7 +6,8 @@ All notable changes to Keystone are recorded here. The format follows [Keep a Ch
 
 ### Changed
 - The Networkd Preview page is now Config Preview. It shows every file the saved configuration would deploy, for networkd, the firewall, DNS and DHCP, the web server, DNS filtering, Wi-Fi, UPnP and traffic shaping, grouped by component. `GET /networkd-preview` is replaced by `GET /config-preview`.
-- The separate Preview tabs under Firewall, DNS & DHCP and Web Server are removed; Config Preview replaces them. The daemon endpoints and `keystonectl ... preview` commands remain.
+- The separate Preview tabs under Firewall, DNS & DHCP and Web Server are removed; Config Preview replaces them. The daemon endpoints remain.
+- `keystonectl preview [component]` prints the generated files of every component, or of one (`keystonectl preview dnsmasq`). It replaces `keystonectl firewall preview` and `keystonectl dnsmasq preview`.
 
 ## [0.5.0] - 2026-10-22
 

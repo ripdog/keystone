@@ -445,11 +445,6 @@ pub fn save_firewall_settings(response: &SaveFirewallGlobalSettingsResponse) {
     }
 }
 
-pub fn firewall_preview(response: &FirewallPreviewResponse) {
-    println!("=== Firewall Preview ===\n");
-    println!("{}", response.ruleset);
-}
-
 pub fn firewall_apply(response: &FirewallApplyResponse, show_pending: bool) {
     if response.success {
         println!("✓ {}", response.message);
@@ -737,11 +732,6 @@ pub fn active_leases(response: &DhcpLeasesResponse) {
     }
 }
 
-pub fn dnsmasq_preview(response: &DnsmasqPreviewResponse) {
-    println!("=== dnsmasq Configuration Preview ===\n");
-    println!("{}", response.config_content);
-}
-
 pub fn dnsmasq_apply(response: &DnsmasqApplyResponse) {
     if response.success {
         println!("✓ {}", response.message);
@@ -755,6 +745,28 @@ pub fn delete_success(success: bool, message: &str) {
         println!("✓ Deleted successfully");
     } else {
         println!("✗ {}", message);
+    }
+}
+
+/// Generated files per component. A component that generates nothing (for
+/// example while its service is disabled) is listed as such, so that asking
+/// for it by name never prints an empty page.
+pub fn config_preview(response: &ConfigPreviewResponse) {
+    println!("=== Configuration preview ===\n");
+    for component in &response.components {
+        if let Some(error) = &component.error {
+            println!("{}: cannot be generated: {error}\n", component.component);
+            continue;
+        }
+        if component.files.is_empty() {
+            println!("{}: no files generated\n", component.component);
+            continue;
+        }
+        for file in &component.files {
+            println!("--- {} ({}) ---", file.path, component.component);
+            println!("{}", file.content.trim_end_matches('\n'));
+            println!();
+        }
     }
 }
 

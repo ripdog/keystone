@@ -519,12 +519,6 @@ pub async fn handle_dnsmasq_command(
             output(cli_json, &response, pretty::active_leases);
         }
 
-        DnsmasqCommands::Preview { token } => {
-            let authed = client.authed(get_token(token)?);
-            let response: DnsmasqPreviewResponse = authed.get("/dnsmasq/preview").await?;
-            output(cli_json, &response, pretty::dnsmasq_preview);
-        }
-
         DnsmasqCommands::Apply { token } => {
             let authed = client.authed(get_token(token)?);
             let request = DnsmasqApplyRequest {};

@@ -28,7 +28,9 @@ mod wizard;
 
 use crate::client::DaemonClient;
 use crate::commands::*;
-use crate::handlers::changes::{handle_changes_command, handle_snapshots_command};
+use crate::handlers::changes::{
+    handle_changes_command, handle_preview_command, handle_snapshots_command,
+};
 use crate::handlers::dnsmasq::handle_dnsmasq_command;
 use crate::handlers::firewall::handle_firewall_command;
 use crate::io::{output, read_json_input};
@@ -401,6 +403,10 @@ async fn run() -> Result<()> {
 
         Some(Commands::Dnsmasq(subcmd)) => {
             handle_dnsmasq_command(&client, cli.json, subcmd).await?
+        }
+
+        Some(Commands::Preview { component, token }) => {
+            handle_preview_command(&client, cli.json, token, component).await?
         }
 
         Some(Commands::Changes { token, action }) => {

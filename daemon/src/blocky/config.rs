@@ -541,11 +541,13 @@ fn render_structure(config: &BlockyConfig) -> RenderedConfig {
 }
 
 /// List URLs, then one inline source holding the hand-written entries. Blocky
-/// reads a source that is not a URL as inline list text.
+/// treats a source as inline list text only when it contains a newline, and
+/// otherwise as a URL or file path, so the text always ends with one: a lone
+/// entry would be opened as a file and the whole group's list would fail.
 fn group_sources(urls: &[String], custom: &[String]) -> Vec<String> {
     let mut sources = urls.to_vec();
     if !custom.is_empty() {
-        sources.push(custom.join("\n"));
+        sources.push(format!("{}\n", custom.join("\n")));
     }
     sources
 }
@@ -846,12 +848,16 @@ mod tests {
             blocking["denylists"]["ads"],
             serde_json::json!([
                 "https://lists.example.com/ads.txt",
-                "tracker.example.com\n*.ads.example"
+                "tracker.example.com\n*.ads.example\n"
             ])
         );
+        // A single entry still ends with a newline, or Blocky opens it as a file.
         assert_eq!(
             blocking["allowlists"]["kids"],
-            serde_json::json!(["https://lists.example.com/allow.txt", "school.example.com"])
+            serde_json::json!([
+                "https://lists.example.com/allow.txt",
+                "school.example.com\n"
+            ])
         );
         assert!(blocking["allowlists"].get("ads").is_none());
     }

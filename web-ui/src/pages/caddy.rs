@@ -2,7 +2,6 @@
 //!
 //! Routed sections:
 //! - Settings (enabled, server address, interface binding, HTTPS mode)
-//! - Preview (generated Caddyfile)
 //! - Status (service status, validation)
 
 use crate::api;
@@ -18,14 +17,12 @@ use leptos_router::hooks::use_location;
 enum CaddyTab {
     #[default]
     Settings,
-    Preview,
     Status,
 }
 
 impl CaddyTab {
     fn from_path(path: &str) -> Self {
         match path.rsplit('/').next().unwrap_or_default() {
-            "preview" => Self::Preview,
             "status" => Self::Status,
             _ => Self::Settings,
         }
@@ -41,10 +38,6 @@ mod route_tests {
         assert!(matches!(
             CaddyTab::from_path("/caddy/settings"),
             CaddyTab::Settings
-        ));
-        assert!(matches!(
-            CaddyTab::from_path("/caddy/preview"),
-            CaddyTab::Preview
         ));
         assert!(matches!(
             CaddyTab::from_path("/caddy/status"),
@@ -129,9 +122,6 @@ pub fn CaddyPage(
                                 available_interfaces=available_interfaces
                                 error_msg=error_msg
                             />
-                        }.into_any(),
-                        CaddyTab::Preview => view! {
-                            <PreviewTab token=token />
                         }.into_any(),
                         CaddyTab::Status => view! {
                             <StatusTab
@@ -339,63 +329,6 @@ fn SettingsTab(
                 </button>
             </div>
         </form>
-    }
-}
-
-// ============================================================================
-// Preview Tab
-// ============================================================================
-
-#[component]
-fn PreviewTab(token: Signal<String>) -> impl IntoView {
-    let preview_content = RwSignal::new(String::new());
-    let loading = RwSignal::new(true);
-    let error = RwSignal::new(Option::<String>::None);
-
-    Effect::new(move || {
-        let token_val = token.get();
-        if token_val.is_empty() {
-            return;
-        }
-        loading.set(true);
-
-        spawn_local(async move {
-            match api::fetch_caddy_preview(&token_val).await {
-                Ok(content) => {
-                    preview_content.set(content);
-                    loading.set(false);
-                }
-                Err(e) => {
-                    error.set(Some(e));
-                    loading.set(false);
-                }
-            }
-        });
-    });
-
-    view! {
-        <div class="space-y-4">
-            <div class="flex justify-between items-center">
-                <h3 class="text-lg font-medium text-white">"Generated Caddyfile"</h3>
-                <p class="text-sm text-gray-400">"Preview of /etc/caddy/Caddyfile.d/keystone.conf"</p>
-            </div>
-
-            <Show when=move || loading.get()>
-                <div class="text-center py-8 text-gray-400">"Loading preview..."</div>
-            </Show>
-
-            <Show when=move || error.get().is_some()>
-                <div class="bg-red-900/50 border border-red-500 rounded p-4 text-red-200">
-                    {move || error.get().unwrap_or_default()}
-                </div>
-            </Show>
-
-            <Show when=move || !loading.get() && error.get().is_none()>
-                <pre class="bg-gray-900 rounded-lg p-4 overflow-x-auto text-sm text-gray-300 font-mono whitespace-pre-wrap">
-                    {move || preview_content.get()}
-                </pre>
-            </Show>
-        </div>
     }
 }
 

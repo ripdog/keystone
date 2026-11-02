@@ -176,14 +176,6 @@ pub const NAV_ITEMS: &[NavItem] = &[
         "override wildcard address dns",
     ),
     page(
-        "Preview",
-        "/dnsmasq/preview",
-        CONNECTIVITY,
-        DNSMASQ,
-        "dns",
-        "generated config file dnsmasq",
-    ),
-    page(
         "DNS filtering",
         "/dnsmasq/filtering",
         CONNECTIVITY,
@@ -198,14 +190,6 @@ pub const NAV_ITEMS: &[NavItem] = &[
         CADDY,
         "globe",
         "caddy reverse proxy https tls domain",
-    ),
-    page(
-        "Preview",
-        "/caddy/preview",
-        CONNECTIVITY,
-        CADDY,
-        "globe",
-        "caddyfile generated config",
     ),
     page(
         "Status",
@@ -286,14 +270,6 @@ pub const NAV_ITEMS: &[NavItem] = &[
         FIREWALL,
         "shield",
         "global options logging",
-    ),
-    page(
-        "Preview",
-        "/firewall/preview",
-        SECURITY,
-        FIREWALL,
-        "shield",
-        "nftables ruleset generated",
     ),
     page(
         "Packet Tester",

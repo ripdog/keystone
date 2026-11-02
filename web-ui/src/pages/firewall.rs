@@ -7,7 +7,6 @@
 //! - Port Forwards (DNAT rules)
 //! - Input Rules (traffic to the router)
 //! - Forward Rules (traffic through the router)
-//! - Preview (see generated nftables rules)
 
 use super::firewall_connections::ConnectionsTab;
 use super::firewall_groups::GroupsTab;
@@ -36,7 +35,6 @@ enum FirewallTab {
     InputRules,
     ForwardRules,
     Settings,
-    Preview,
     PacketTester,
     LiveLog,
     Connections,
@@ -51,7 +49,6 @@ impl FirewallTab {
             "input-rules" => Self::InputRules,
             "forward-rules" => Self::ForwardRules,
             "settings" => Self::Settings,
-            "preview" => Self::Preview,
             "packet-tester" => Self::PacketTester,
             "live-log" => Self::LiveLog,
             "connections" => Self::Connections,
@@ -93,10 +90,6 @@ mod route_tests {
         assert!(matches!(
             FirewallTab::from_path("/firewall/settings"),
             FirewallTab::Settings
-        ));
-        assert!(matches!(
-            FirewallTab::from_path("/firewall/preview"),
-            FirewallTab::Preview
         ));
         assert!(matches!(
             FirewallTab::from_path("/firewall/packet-tester"),
@@ -157,7 +150,6 @@ pub fn FirewallPage(
                     FirewallTab::InputRules => view! { <InputRulesTab token=token reload_trigger=reload_trigger on_unauthorized=on_unauthorized /> }.into_any(),
                     FirewallTab::ForwardRules => view! { <ForwardRulesTab token=token reload_trigger=reload_trigger on_unauthorized=on_unauthorized /> }.into_any(),
                     FirewallTab::Settings => view! { <SettingsTab token=token on_unauthorized=on_unauthorized /> }.into_any(),
-                    FirewallTab::Preview => view! { <PreviewTab token=token reload_trigger=reload_trigger on_unauthorized=on_unauthorized /> }.into_any(),
                     FirewallTab::PacketTester => view! { <PacketTesterTab token=token on_unauthorized=on_unauthorized /> }.into_any(),
                     FirewallTab::LiveLog => view! { <LiveLogTab token=token on_unauthorized=on_unauthorized /> }.into_any(),
                     FirewallTab::Connections => view! { <ConnectionsTab token=token on_unauthorized=on_unauthorized /> }.into_any(),
@@ -1101,55 +1093,6 @@ fn SettingsTab(token: Signal<String>, on_unauthorized: Callback<()>) -> impl Int
                                 on_unauthorized.run(());
                             }
                             view! { <p class="text-red-400">"Error loading settings: "{e}</p> }.into_any()
-                        }
-                    })
-                }}
-            </Suspense>
-        </div>
-    }
-}
-
-// ============================================================================
-// Preview Tab
-// ============================================================================
-
-#[component]
-fn PreviewTab(
-    token: Signal<String>,
-    reload_trigger: RwSignal<i32>,
-    on_unauthorized: Callback<()>,
-) -> impl IntoView {
-    let preview = LocalResource::new(move || {
-        let token = token.get();
-        let _ = reload_trigger.get();
-        async move { api::fetch_firewall_preview(&token).await }
-    });
-
-    view! {
-        <div class="space-y-4">
-            <div class="flex justify-between items-center">
-                <h2 class="text-lg font-medium text-gray-200">"Generated nftables Rules"</h2>
-                <button
-                    class="px-3 py-1.5 bg-gray-600 hover:bg-gray-500 text-white rounded text-sm"
-                    on:click=move |_| reload_trigger.update(|v| *v += 1)
-                >
-                    "Refresh"
-                </button>
-            </div>
-
-            <Suspense fallback=move || view! { <p class="text-gray-400">"Loading preview..."</p> }>
-                {move || {
-                    preview.get().map(|result| match result {
-                        Ok(ruleset) => view! {
-                            <pre class="bg-gray-900 p-4 rounded-lg text-sm text-gray-300 overflow-auto max-h-[600px] font-mono whitespace-pre-wrap">
-                                {ruleset}
-                            </pre>
-                        }.into_any(),
-                        Err(e) => {
-                            if e.contains("Unauthorized") {
-                                on_unauthorized.run(());
-                            }
-                            view! { <p class="text-red-400">"Error: "{e}</p> }.into_any()
                         }
                     })
                 }}

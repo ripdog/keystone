@@ -9,9 +9,9 @@ use keystone_core::{
     AddressGroup, AddressGroupsResponse, ConnectionsResponse, CreateSimplePortForwardRequest,
     DeleteResponse, FirewallConfirmRequest, FirewallConfirmResponse, FirewallCountersResponse,
     FirewallGlobalSettings, FirewallGlobalSettingsResponse, FirewallLogResponse,
-    FirewallPreviewResponse, FirewallRollbackResponse, FirewallRuleCounter, FirewallZone,
-    FirewallZonesResponse, ForwardRule, ForwardRulesResponse, InputRule, InputRulesResponse,
-    LanDevice, LanDevicesResponse, PortForward, PortGroup, PortGroupsResponse, ReorderRulesRequest,
+    FirewallRollbackResponse, FirewallRuleCounter, FirewallZone, FirewallZonesResponse,
+    ForwardRule, ForwardRulesResponse, InputRule, InputRulesResponse, LanDevice,
+    LanDevicesResponse, PortForward, PortGroup, PortGroupsResponse, ReorderRulesRequest,
     SaveAddressGroupRequest, SaveFirewallGlobalSettingsRequest, SaveFirewallGlobalSettingsResponse,
     SaveFirewallZoneRequest, SaveForwardRuleRequest, SaveInputRuleRequest, SavePortForwardRequest,
     SavePortGroupRequest, SaveZoneForwardRequest, SimplePortForward, SimplePortForwardsResponse,
@@ -256,12 +256,6 @@ pub async fn save_firewall_global_settings(
 // ============================================================================
 // Apply / Confirm / Rollback
 // ============================================================================
-
-/// Get firewall preview (human-readable nftables rules)
-pub async fn fetch_firewall_preview(token: &str) -> Result<String, String> {
-    let response: FirewallPreviewResponse = get("/api/firewall/preview", token).await?;
-    Ok(response.ruleset)
-}
 
 /// Confirm firewall changes
 pub async fn confirm_firewall(

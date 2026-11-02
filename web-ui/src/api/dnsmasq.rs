@@ -6,10 +6,9 @@ use keystone_core::api::{
 };
 use keystone_core::{
     DhcpLease, DhcpLeasesResponse, DnsmasqAddressOverride, DnsmasqCnameRecord, DnsmasqConfig,
-    DnsmasqDhcpOption, DnsmasqDhcpRange, DnsmasqHostRecord, DnsmasqPreviewResponse,
-    DnsmasqStateResponse, DnsmasqStaticLease, SaveAddressOverrideRequest, SaveCnameRecordRequest,
-    SaveDhcpOptionRequest, SaveDhcpRangeRequest, SaveDnsmasqConfigRequest, SaveHostRecordRequest,
-    SaveStaticLeaseRequest,
+    DnsmasqDhcpOption, DnsmasqDhcpRange, DnsmasqHostRecord, DnsmasqStateResponse,
+    DnsmasqStaticLease, SaveAddressOverrideRequest, SaveCnameRecordRequest, SaveDhcpOptionRequest,
+    SaveDhcpRangeRequest, SaveDnsmasqConfigRequest, SaveHostRecordRequest, SaveStaticLeaseRequest,
 };
 
 use super::client::{call, delete_no_response, get};
@@ -144,14 +143,4 @@ pub async fn save_address_override(
 /// Delete an address override
 pub async fn delete_address_override(token: &str, id: i64) -> Result<(), String> {
     delete_no_response(&format!("/api/dnsmasq/overrides/{}", id), token).await
-}
-
-// ============================================================================
-// Preview / Apply
-// ============================================================================
-
-/// Fetch dnsmasq config preview
-pub async fn fetch_dnsmasq_preview(token: &str) -> Result<String, String> {
-    let response: DnsmasqPreviewResponse = get("/api/dnsmasq/preview", token).await?;
-    Ok(response.config_content)
 }

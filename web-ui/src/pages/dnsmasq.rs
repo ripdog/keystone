@@ -9,7 +9,6 @@
 //! - DHCP Options (custom DHCP options)
 //! - Host Records and CNAME Records (separate pages)
 //! - Address Overrides (domain blocking/redirects)
-//! - Preview (generated config file)
 
 use crate::api;
 use crate::components::use_config_changed;
@@ -36,7 +35,6 @@ enum DnsmasqTab {
     HostRecords,
     CnameRecords,
     AddressOverrides,
-    Preview,
 }
 
 impl DnsmasqTab {
@@ -50,7 +48,6 @@ impl DnsmasqTab {
             "host-records" | "dns-records" => Self::HostRecords,
             "cname-records" => Self::CnameRecords,
             "address-overrides" => Self::AddressOverrides,
-            "preview" => Self::Preview,
             _ => Self::Overview,
         }
     }
@@ -101,10 +98,6 @@ mod route_tests {
         assert!(matches!(
             DnsmasqTab::from_path("/dnsmasq/address-overrides"),
             DnsmasqTab::AddressOverrides
-        ));
-        assert!(matches!(
-            DnsmasqTab::from_path("/dnsmasq/preview"),
-            DnsmasqTab::Preview
         ));
         assert!(matches!(
             DnsmasqTab::from_path("/dnsmasq"),
@@ -279,9 +272,6 @@ pub fn DnsmasqPage(
                                 error_msg=error_msg
                                 reload_trigger=reload_trigger
                             />
-                        }.into_any(),
-                        DnsmasqTab::Preview => view! {
-                            <PreviewTab token=token />
                         }.into_any(),
                     }}
                 </div>
@@ -1370,63 +1360,6 @@ fn format_timestamp(ts: u64) -> String {
         } else {
             format!("{}d", remaining / 86400)
         }
-    }
-}
-
-// ============================================================================
-// Preview Tab
-// ============================================================================
-
-#[component]
-fn PreviewTab(token: Signal<String>) -> impl IntoView {
-    let preview_content = RwSignal::new(String::new());
-    let loading = RwSignal::new(true);
-    let error = RwSignal::new(Option::<String>::None);
-
-    Effect::new(move || {
-        let token_val = token.get();
-        if token_val.is_empty() {
-            return;
-        }
-        loading.set(true);
-
-        spawn_local(async move {
-            match api::fetch_dnsmasq_preview(&token_val).await {
-                Ok(content) => {
-                    preview_content.set(content);
-                    loading.set(false);
-                }
-                Err(e) => {
-                    error.set(Some(e));
-                    loading.set(false);
-                }
-            }
-        });
-    });
-
-    view! {
-        <div class="space-y-4">
-            <div class="flex justify-between items-center">
-                <h3 class="text-lg font-medium text-white">"Generated Configuration"</h3>
-                <p class="text-sm text-gray-400">"Preview of /etc/dnsmasq.d/50-keystone.conf"</p>
-            </div>
-
-            <Show when=move || loading.get()>
-                <div class="text-center py-8 text-gray-400">"Loading preview..."</div>
-            </Show>
-
-            <Show when=move || error.get().is_some()>
-                <div class="bg-red-900/50 border border-red-500 rounded p-4 text-red-200">
-                    {move || error.get().unwrap_or_default()}
-                </div>
-            </Show>
-
-            <Show when=move || !loading.get() && error.get().is_none()>
-                <pre class="bg-gray-900 rounded-lg p-4 overflow-x-auto text-sm text-gray-300 font-mono whitespace-pre-wrap">
-                    {move || preview_content.get()}
-                </pre>
-            </Show>
-        </div>
     }
 }
 

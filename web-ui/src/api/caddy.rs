@@ -2,8 +2,7 @@
 
 use keystone_core::api::SaveCaddyConfig;
 use keystone_core::{
-    CaddyConfig, CaddyPreviewResponse, CaddyStateResponse, CaddyValidateResponse,
-    SaveCaddyConfigRequest,
+    CaddyConfig, CaddyStateResponse, CaddyValidateResponse, SaveCaddyConfigRequest,
 };
 
 use super::client::{call, get, post_empty};
@@ -32,14 +31,8 @@ pub async fn save_caddy_config(token: &str, config: CaddyConfig) -> Result<(), S
 }
 
 // ============================================================================
-// Preview, Validate & Apply
+// Validate & Apply
 // ============================================================================
-
-/// Fetch generated Caddyfile preview
-pub async fn fetch_caddy_preview(token: &str) -> Result<String, String> {
-    let response: CaddyPreviewResponse = get("/api/caddy/preview", token).await?;
-    Ok(response.caddyfile)
-}
 
 /// Validate Caddy configuration
 pub async fn validate_caddy(token: &str) -> Result<CaddyValidateResponse, String> {

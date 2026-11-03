@@ -138,6 +138,35 @@ fn allow_domain(config: &mut BlockyConfig, client: &str, domain: &str) -> Result
     Ok(group_name)
 }
 
+/// One way to allow a blocked name: the entry to store and what it covers.
+#[derive(Clone, Debug, PartialEq)]
+struct AllowOption {
+    entry: String,
+    summary: String,
+}
+
+/// The choices offered for a blocked name, narrowest first: the name alone,
+/// then a wildcard for the name and for each parent that still has two labels.
+/// A wildcard covers the domain itself and everything under it, and block
+/// lists block whole domains that way, so an exact entry often leaves the
+/// sibling names that a site needs blocked.
+fn allow_options(domain: &str) -> Vec<AllowOption> {
+    let domain = domain.trim().trim_end_matches('.');
+    let labels: Vec<&str> = domain.split('.').collect();
+    let mut options = vec![AllowOption {
+        entry: domain.to_string(),
+        summary: "Only this name".to_string(),
+    }];
+    for start in 0..labels.len().saturating_sub(1) {
+        let base = labels[start..].join(".");
+        options.push(AllowOption {
+            entry: format!("*.{base}"),
+            summary: format!("{base} and all its subdomains"),
+        });
+    }
+    options
+}
+
 // ============================================================================
 // Form state
 // ============================================================================
@@ -1088,7 +1117,7 @@ fn QueryLogPanel(
             </form>
 
             <p class=HELP>
-                "Up to 1000 of the most recent matching queries are shown. \"Allow\" adds the domain to the allowed list of the client's first group; it is saved as a pending change, and it replaces unsaved edits on the other tabs."
+                "Up to 1000 of the most recent matching queries are shown. \"Allow\" asks how much of the domain to allow, then adds it to the allowed list of the client's first group; it is saved as a pending change, and it replaces unsaved edits on the other tabs."
             </p>
 
             <Show when=move || error_msg.get().is_some()>
@@ -1117,12 +1146,22 @@ fn QueryLogPanel(
 #[component]
 fn QueryLogTable(
     entries: Vec<BlockyQueryLogEntry>,
-    allow: impl Fn(String, String) + Copy + 'static,
+    allow: impl Fn(String, String) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     if entries.is_empty() {
         return view! { <p class="text-gray-400">"No queries match these filters."</p> }.into_any();
     }
+    // The client and domain of the row whose Allow button was pressed.
+    let pending = RwSignal::new(None::<(String, String)>);
     view! {
+        {move || pending.get().map(|(client, domain)| view! {
+            <AllowDialog
+                client=client
+                domain=domain
+                allow=allow
+                on_close=Callback::new(move |_| pending.set(None))
+            />
+        })}
         <div class="overflow-x-auto">
             <table class="min-w-full text-sm text-left">
                 <thead class="text-gray-400 border-b border-gray-700">
@@ -1166,7 +1205,7 @@ fn QueryLogTable(
                                             <button
                                                 type="button"
                                                 class="px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded text-white"
-                                                on:click=move |_| allow(client_ip.clone(), domain.clone())
+                                                on:click=move |_| pending.set(Some((client_ip.clone(), domain.clone())))
                                             >
                                                 "Allow"
                                             </button>
@@ -1181,6 +1220,74 @@ fn QueryLogTable(
         </div>
     }
     .into_any()
+}
+
+/// Asks how much of a blocked name to allow before saving the entry.
+#[component]
+fn AllowDialog(
+    client: String,
+    domain: String,
+    allow: impl Fn(String, String) + Copy + Send + Sync + 'static,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let options = allow_options(&domain);
+    let selected = RwSignal::new(options[0].entry.clone());
+    let shown = domain.trim_end_matches('.').to_string();
+    view! {
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" on:click=move |_| on_close.run(())>
+            <div
+                class="w-full max-w-lg min-w-0 space-y-4 rounded-xl border border-gray-700 bg-gray-800 p-6"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Allow domain"
+                on:click=|ev| ev.stop_propagation()
+            >
+                <h2 class="text-lg font-semibold text-white break-all">{format!("Allow {shown}")}</h2>
+                <p class=HELP>
+                    "Block lists usually block a whole domain, so allowing only this name can leave the other names a site needs blocked."
+                </p>
+                <div class="space-y-2">
+                    {options
+                        .into_iter()
+                        .map(|option| {
+                            let checked_entry = option.entry.clone();
+                            let chosen_entry = option.entry.clone();
+                            view! {
+                                <label class="flex items-start gap-3 rounded border border-gray-700 p-3 cursor-pointer text-gray-200">
+                                    <input
+                                        type="radio"
+                                        name="allow-scope"
+                                        class="mt-1"
+                                        prop:checked=move || selected.get() == checked_entry
+                                        on:change=move |_| selected.set(chosen_entry.clone())
+                                    />
+                                    <span class="min-w-0">
+                                        <span class="block font-mono text-white break-all">{option.entry}</span>
+                                        <span class=HELP>{option.summary}</span>
+                                    </span>
+                                </label>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+                <div class="flex justify-end gap-3">
+                    <button type="button" class=BUTTON on:click=move |_| on_close.run(())>
+                        "Cancel"
+                    </button>
+                    <button
+                        type="button"
+                        class=PRIMARY
+                        on:click=move |_| {
+                            allow(client.clone(), selected.get());
+                            on_close.run(());
+                        }
+                    >
+                        "Allow"
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
 }
 
 // ============================================================================
@@ -1285,6 +1392,28 @@ mod tests {
             config.groups[0].custom_allow,
             vec!["news.example".to_string()]
         );
+    }
+
+    #[test]
+    fn allow_options_run_from_the_exact_name_to_each_parent_wildcard() {
+        let entries = |domain: &str| -> Vec<String> {
+            allow_options(domain)
+                .into_iter()
+                .map(|option| option.entry)
+                .collect()
+        };
+        assert_eq!(
+            entries("a.s1.sentry-cdn.com."),
+            [
+                "a.s1.sentry-cdn.com",
+                "*.a.s1.sentry-cdn.com",
+                "*.s1.sentry-cdn.com",
+                "*.sentry-cdn.com"
+            ]
+        );
+        assert_eq!(entries("sentry.io"), ["sentry.io", "*.sentry.io"]);
+        // A single label has no parent to wildcard.
+        assert_eq!(entries("localhost"), ["localhost"]);
     }
 
     #[test]

@@ -146,23 +146,32 @@ struct AllowOption {
 }
 
 /// The choices offered for a blocked name, narrowest first: the name alone,
-/// then a wildcard for the name and for each parent that still has two labels.
-/// A wildcard covers the domain itself and everything under it, and block
-/// lists block whole domains that way, so an exact entry often leaves the
-/// sibling names that a site needs blocked.
+/// then a wildcard for the name and for each parent down to its registrable
+/// domain (`example.co.uk`, not `co.uk`), by the Public Suffix List. A
+/// wildcard covers the domain itself and everything under it, and block lists
+/// block whole domains that way, so an exact entry often leaves the sibling
+/// names that a site needs blocked. A name that is itself a public suffix, or
+/// has no registrable domain, gets only the exact entry.
 fn allow_options(domain: &str) -> Vec<AllowOption> {
-    let domain = domain.trim().trim_end_matches('.');
-    let labels: Vec<&str> = domain.split('.').collect();
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
     let mut options = vec![AllowOption {
-        entry: domain.to_string(),
+        entry: domain.clone(),
         summary: "Only this name".to_string(),
     }];
-    for start in 0..labels.len().saturating_sub(1) {
-        let base = labels[start..].join(".");
+    let Some(registrable) = psl::domain_str(&domain) else {
+        return options;
+    };
+    let mut base = domain.as_str();
+    loop {
         options.push(AllowOption {
             entry: format!("*.{base}"),
             summary: format!("{base} and all its subdomains"),
         });
+        if base.len() <= registrable.len() {
+            break;
+        }
+        // The registrable domain is a suffix of every name on the way up.
+        base = base.split_once('.').map_or(registrable, |(_, rest)| rest);
     }
     options
 }
@@ -1412,7 +1421,20 @@ mod tests {
             ]
         );
         assert_eq!(entries("sentry.io"), ["sentry.io", "*.sentry.io"]);
-        // A single label has no parent to wildcard.
+        // The Public Suffix List stops the climb at the registrable domain.
+        assert_eq!(
+            entries("www.example.co.uk"),
+            [
+                "www.example.co.uk",
+                "*.www.example.co.uk",
+                "*.example.co.uk"
+            ]
+        );
+        assert_eq!(entries("Sentry.IO."), ["sentry.io", "*.sentry.io"]);
+        // Private suffixes count, so one site's name is not offered as the host's.
+        assert_eq!(entries("me.github.io"), ["me.github.io", "*.me.github.io"]);
+        // A public suffix or a single label has no registrable domain.
+        assert_eq!(entries("co.uk"), ["co.uk"]);
         assert_eq!(entries("localhost"), ["localhost"]);
     }
 

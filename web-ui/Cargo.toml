@@ -46,6 +46,7 @@ gloo-timers = "0.3"
 web-sys = { version = "0.3.83", features = ["Window", "Storage", "KeyboardEvent", "Event", "HtmlInputElement", "Document", "Element", "Node", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "File", "FileList", "DragEvent", "DataTransfer"] }
 js-sys = "0.3"
 urlencoding = "2.1"
+psl = "2.1.246"
 
 [features]
 default = ["server"]

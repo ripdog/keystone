@@ -158,6 +158,7 @@ impl<'a> InterfacesDb<'a> {
             let ipv6_accept_ra_config = self.get_ipv6_accept_ra_config(id).await?;
             let dhcp_prefix_delegation = self.get_dhcp_prefix_delegation_config(id).await?;
             let vlans = self.get_vlan_names_for_interface(&name).await?;
+            let auto_reset_dhcp = self.get_auto_reset_dhcp(id).await?;
 
             configs.push(InterfaceConfig {
                 id: Some(id),
@@ -183,6 +184,7 @@ impl<'a> InterfacesDb<'a> {
                 ipv6_send_ra,
                 dhcp_prefix_delegation,
                 mdns,
+                auto_reset_dhcp,
                 ip_forward: ip_forward.parse().unwrap_or(IpForwardMode::No),
                 ip_masquerade: ip_masquerade.parse().unwrap_or(IpMasqueradeMode::No),
                 mtu: mtu.map(|v| v as u32),
@@ -254,6 +256,7 @@ impl<'a> InterfacesDb<'a> {
                 let ipv6_accept_ra_config = self.get_ipv6_accept_ra_config(id).await?;
                 let dhcp_prefix_delegation = self.get_dhcp_prefix_delegation_config(id).await?;
                 let vlans = self.get_vlan_names_for_interface(&name).await?;
+                let auto_reset_dhcp = self.get_auto_reset_dhcp(id).await?;
 
                 Ok(Some(InterfaceConfig {
                     id: Some(id),
@@ -279,6 +282,7 @@ impl<'a> InterfacesDb<'a> {
                     ipv6_send_ra,
                     dhcp_prefix_delegation,
                     mdns,
+                    auto_reset_dhcp,
                     ip_forward: ip_forward.parse().unwrap_or(IpForwardMode::No),
                     ip_masquerade: ip_masquerade.parse().unwrap_or(IpMasqueradeMode::No),
                     mtu: mtu.map(|v| v as u32),
@@ -332,7 +336,7 @@ impl<'a> InterfacesDb<'a> {
                    dhcp_prefix_delegation_subnet_id = ?, dhcp_prefix_delegation_token = ?,
                    dhcp_prefix_delegation_announce = ?,
                    ip_forward = ?, ip_masquerade = ?, link_local = ?, required_for_online = ?,
-                   activation_policy = ?, mtu = ?, mdns = ?, updated_at = ?
+                   activation_policy = ?, mtu = ?, mdns = ?, auto_reset_dhcp = ?, updated_at = ?
                    WHERE id = ?"#,
             )
             .bind(config.role.to_string())
@@ -358,6 +362,7 @@ impl<'a> InterfacesDb<'a> {
             .bind(config.activation_policy.to_string())
             .bind(config.mtu.map(|v| v as i64))
             .bind(config.mdns)
+            .bind(config.auto_reset_dhcp)
             .bind(now)
             .bind(id)
             .execute(&mut *tx)
@@ -376,8 +381,8 @@ impl<'a> InterfacesDb<'a> {
                     ipv6_accept_ra, ipv6_send_ra, dhcp_prefix_delegation_enabled,
                     dhcp_prefix_delegation_uplink, dhcp_prefix_delegation_subnet_id,
                     dhcp_prefix_delegation_token, dhcp_prefix_delegation_announce, ip_forward, ip_masquerade, link_local,
-                    required_for_online, activation_policy, mtu, mdns, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    required_for_online, activation_policy, mtu, mdns, auto_reset_dhcp, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(interface_name) DO UPDATE SET
                      role = excluded.role,
                      enabled = excluded.enabled,
@@ -398,6 +403,7 @@ impl<'a> InterfacesDb<'a> {
                      activation_policy = excluded.activation_policy,
                      mtu = excluded.mtu,
                      mdns = excluded.mdns,
+                     auto_reset_dhcp = excluded.auto_reset_dhcp,
                      updated_at = excluded.updated_at"#,
             )
             .bind(&config.name)
@@ -424,6 +430,7 @@ impl<'a> InterfacesDb<'a> {
             .bind(config.activation_policy.to_string())
             .bind(config.mtu.map(|v| v as i64))
             .bind(config.mdns)
+            .bind(config.auto_reset_dhcp)
             .bind(now)
             .bind(now)
             .execute(&mut *tx)
@@ -636,6 +643,15 @@ impl<'a> InterfacesDb<'a> {
         Ok(rows.into_iter().map(|(s,)| s).collect())
     }
 
+    /// Read separately: the main row query is already at sqlx's 16-column tuple limit.
+    async fn get_auto_reset_dhcp(&self, config_id: i64) -> Result<bool> {
+        sqlx::query_scalar("SELECT auto_reset_dhcp FROM interface_config WHERE id = ?")
+            .bind(config_id)
+            .fetch_one(self.pool)
+            .await
+            .context("Failed to fetch auto-reset flag")
+    }
+
     async fn get_dhcpv4_client_config(&self, config_id: i64) -> Result<Option<Dhcpv4ClientConfig>> {
         let row = sqlx::query_as::<_, (bool, Option<String>, bool, bool, bool, bool, bool, String, Option<i64>, Option<String>)>(
             r#"SELECT send_hostname, hostname, use_dns, use_ntp, use_routes, use_gateway, use_mtu, use_domains, route_metric, client_identifier
@@ -834,6 +850,32 @@ mod managed_interface_tests {
         db.save_interface_config(&config).await.unwrap();
         let listed = db.get_interface_configs().await.unwrap();
         assert!(!listed[0].mdns);
+    }
+
+    #[tokio::test]
+    async fn auto_reset_flag_round_trips_and_defaults_off() {
+        let db = Database::new_in_memory().await.unwrap();
+        let mut config = InterfaceConfig {
+            name: "wan0".into(),
+            role: InterfaceRole::WAN,
+            ..Default::default()
+        };
+        db.save_interface_config(&config).await.unwrap();
+        let saved = db.get_interface_config("wan0").await.unwrap().unwrap();
+        assert!(!saved.auto_reset_dhcp);
+
+        config.id = saved.id;
+        config.auto_reset_dhcp = true;
+        db.save_interface_config(&config).await.unwrap();
+        let listed = db.get_interface_configs().await.unwrap();
+        assert!(listed[0].auto_reset_dhcp);
+        assert!(
+            db.get_interface_config("wan0")
+                .await
+                .unwrap()
+                .unwrap()
+                .auto_reset_dhcp
+        );
     }
 
     #[tokio::test]

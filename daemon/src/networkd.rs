@@ -1151,6 +1151,7 @@ mod tests {
             ipv6_send_ra: false,
             dhcp_prefix_delegation: None,
             mdns: false,
+            auto_reset_dhcp: false,
             mtu: None,
             ip_forward: IpForwardMode::No,
             ip_masquerade: IpMasqueradeMode::No,
@@ -1192,6 +1193,7 @@ mod tests {
             ipv6_send_ra: false,
             dhcp_prefix_delegation: None,
             mdns: false,
+            auto_reset_dhcp: false,
             mtu: None,
             ip_forward: IpForwardMode::Yes,
             ip_masquerade: IpMasqueradeMode::No,
@@ -1340,6 +1342,7 @@ mod tests {
             ipv6_send_ra: false,
             dhcp_prefix_delegation: None,
             mdns: false,
+            auto_reset_dhcp: false,
             mtu: None,
             ip_forward: IpForwardMode::No,
             ip_masquerade: IpMasqueradeMode::No,
@@ -1655,5 +1658,24 @@ mod tests {
             ])
             .is_empty()
         );
+    }
+
+    /// The auto-reset preference is daemon-only. Toggling it must not change
+    /// the generated file: a rewritten `.network` file makes networkd
+    /// reconfigure the link, which is what breaks the ISP session.
+    #[test]
+    fn auto_reset_preference_does_not_change_the_network_file() {
+        let wan = InterfaceConfig {
+            name: "wan0".into(),
+            role: InterfaceRole::WAN,
+            dhcp_mode: DhcpMode::Ipv4,
+            dhcpv4_client: Some(Dhcpv4ClientConfig::default()),
+            ..Default::default()
+        };
+        let enabled = InterfaceConfig {
+            auto_reset_dhcp: true,
+            ..wan.clone()
+        };
+        assert_eq!(generate_network_file(&wan), generate_network_file(&enabled));
     }
 }

@@ -1393,6 +1393,13 @@ pub struct InterfaceConfig {
     #[serde(default)]
     pub mdns: bool,
 
+    /// Reset the DHCPv4 session automatically when the ISP stops routing IPv4
+    /// while the link and IPv6 still work (see `daemon/src/blackhole.rs`).
+    /// WAN interfaces that run a DHCPv4 client only. Not part of the networkd
+    /// configuration, so changing it never touches the link.
+    #[serde(default)]
+    pub auto_reset_dhcp: bool,
+
     // Forwarding & NAT (typically for router interfaces)
     /// IP forwarding mode
     pub ip_forward: IpForwardMode,
@@ -1440,6 +1447,7 @@ impl Default for InterfaceConfig {
             ipv6_send_ra: false,
             dhcp_prefix_delegation: None,
             mdns: false,
+            auto_reset_dhcp: false,
             ip_forward: IpForwardMode::No,
             ip_masquerade: IpMasqueradeMode::No,
             mtu: None,
@@ -3982,6 +3990,7 @@ mod tests {
             ipv6_send_ra: false,
             dhcp_prefix_delegation: None,
             mdns: false,
+            auto_reset_dhcp: false,
             ip_forward: IpForwardMode::Yes,
             ip_masquerade: IpMasqueradeMode::Ipv4,
             mtu: Some(1492),

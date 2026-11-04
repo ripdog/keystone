@@ -105,6 +105,14 @@ pub fn validate_interface_config(config: &InterfaceConfig) -> Vec<String> {
         ));
     }
 
+    if config.auto_reset_dhcp
+        && (config.role != InterfaceRole::WAN || !crate::dhcp_session::uses_dhcpv4(config))
+    {
+        errors.push(format!(
+            "{name}: automatic DHCP session reset needs a WAN interface running a DHCPv4 client"
+        ));
+    }
+
     if let Some(pd) = &config.dhcp_prefix_delegation
         && pd.uplink_interface.as_deref() == Some(name.as_str())
     {
@@ -646,6 +654,26 @@ mod tests {
         let errors = validate_interface_config(&wan);
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("multicast DNS"));
+    }
+
+    #[test]
+    fn auto_reset_needs_a_wan_dhcpv4_client() {
+        let mut wan = iface("wan", InterfaceRole::WAN, &[]);
+        wan.dhcp_mode = DhcpMode::Ipv4;
+        wan.ipv6_accept_ra = false;
+        wan.auto_reset_dhcp = true;
+        assert!(validate_interface_config(&wan).is_empty());
+
+        wan.dhcp_mode = DhcpMode::Ipv6;
+        let errors = validate_interface_config(&wan);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("automatic DHCP session reset"));
+
+        let mut lan = iface("lan", InterfaceRole::LAN, &[]);
+        lan.dhcp_mode = DhcpMode::Ipv4;
+        lan.ipv6_accept_ra = false;
+        lan.auto_reset_dhcp = true;
+        assert_eq!(validate_interface_config(&lan).len(), 1);
     }
 
     #[test]

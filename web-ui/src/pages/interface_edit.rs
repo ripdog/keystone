@@ -57,6 +57,7 @@ pub fn InterfaceEditPage(
     let (ipv6_ra_use_autonomous, set_ipv6_ra_use_autonomous) = signal(true);
     let (ipv6_send_ra, set_ipv6_send_ra) = signal(false);
     let (mdns, set_mdns) = signal(false);
+    let (auto_reset_dhcp, set_auto_reset_dhcp) = signal(false);
     let (pd_enabled, set_pd_enabled) = signal(false);
     let (pd_uplink, set_pd_uplink) = signal(String::new());
     let (pd_subnet_id, set_pd_subnet_id) = signal(String::new());
@@ -121,6 +122,7 @@ pub fn InterfaceEditPage(
                         }
                         set_ipv6_send_ra.set(cfg.ipv6_send_ra);
                         set_mdns.set(cfg.mdns);
+                        set_auto_reset_dhcp.set(cfg.auto_reset_dhcp);
                         if let Some(pd_cfg) = &cfg.dhcp_prefix_delegation {
                             set_pd_enabled.set(true);
                             set_pd_uplink.set(pd_cfg.uplink_interface.clone().unwrap_or_default());
@@ -196,6 +198,7 @@ pub fn InterfaceEditPage(
                             ipv6_send_ra: false,
                             dhcp_prefix_delegation: None,
                             mdns: false,
+                            auto_reset_dhcp: false,
                             ip_forward: IpForwardMode::No,
                             ip_masquerade: IpMasqueradeMode::No,
                             mtu: None,
@@ -401,6 +404,10 @@ pub fn InterfaceEditPage(
                     },
                     ipv6_send_ra: ipv6_send_ra.get(),
                     mdns: mdns.get() && role.get() == InterfaceRole::LAN,
+                    auto_reset_dhcp: auto_reset_dhcp.get()
+                        && role.get() == InterfaceRole::WAN
+                        && (current_dhcp_mode == DhcpMode::Yes
+                            || current_dhcp_mode == DhcpMode::Ipv4),
                     dhcp_prefix_delegation: if pd_enabled.get() {
                         let uplink = pd_uplink.get();
                         Some(DhcpPrefixDelegationConfig {
@@ -683,6 +690,22 @@ pub fn InterfaceEditPage(
                                     class="w-32 bg-gray-700 text-white rounded px-3 py-1.5 border border-gray-600"
                                 />
                             </div>
+                            <Show when=move || role.get() == InterfaceRole::WAN>
+                                <div class="space-y-1">
+                                    <label class="flex items-center gap-2 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked=move || auto_reset_dhcp.get()
+                                            on:change=move |ev| set_auto_reset_dhcp.set(event_target_checked(&ev))
+                                            class="w-4 h-4 rounded"
+                                        />
+                                        <span class="text-gray-300">"Reset the DHCP session automatically when IPv4 is blackholed"</span>
+                                    </label>
+                                    <p class="text-sm text-gray-400 ml-6">
+                                        "For ISPs that stop routing IPv4 after the lease is re-discovered. When the gateway answers over IPv6 (or the link is otherwise healthy) but not over IPv4 for 15 seconds, Keystone releases the lease and bounces the link once. It tries again only after connectivity has been fully restored for a minute. The WAN is down for about 12 seconds during a reset."
+                                    </p>
+                                </div>
+                            </Show>
                         </div>
                     </Show>
 

@@ -8,8 +8,9 @@ use crate::components::{AppLayout, LoginPage, clear_stored_token, get_stored_tok
 use crate::pages::{
     BridgesPage, CaddyPage, ClientsPage, ConfigPreviewPage, DashboardPage, DiagnosticsCapturePage,
     DiagnosticsLogsPage, DiagnosticsToolsPage, DnsFilterPage, DnsmasqPage, FirewallPage,
-    HistoryPage, InterfaceEditPage, InterfacesPage, ServiceDetailPage, ServicesPage, SettingsPage,
-    SqmPage, SshPage, StatusPage, UpnpPage, VlansPage, WirelessPage, WizardPage,
+    HistoryPage, InterfaceEditPage, InterfacesPage, NotificationsPage, ServiceDetailPage,
+    ServicesPage, SettingsPage, SqmPage, SshPage, StatusPage, UpnpPage, VlansPage, WirelessPage,
+    WizardPage,
 };
 use keystone_core::SystemState;
 use leptos::prelude::*;
@@ -283,6 +284,15 @@ pub fn App() -> impl IntoView {
                                 path=path!("/upnp")
                                 view=move || view! {
                                     <UpnpPage
+                                        auth_token=auth_token
+                                        on_unauthorized=on_unauthorized
+                                    />
+                                }
+                            />
+                            <Route
+                                path=path!("/notifications")
+                                view=move || view! {
+                                    <NotificationsPage
                                         auth_token=auth_token
                                         on_unauthorized=on_unauthorized
                                     />

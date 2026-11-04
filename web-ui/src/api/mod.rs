@@ -14,6 +14,7 @@
 //! - `caddy` - Caddy reverse proxy configuration
 //! - `changes` - Pending changes, apply-all and configuration snapshots
 //! - `sqm` - Traffic shaping (SQM / CAKE)
+//! - `notifications` - LAN notifications served by ntfy
 //! - `upnp` - UPnP IGD and NAT-PMP / PCP port mapping
 //! - `wireless` - Wi-Fi access point (hostapd)
 //! - `services` - Systemd service management
@@ -35,6 +36,7 @@ pub mod dnsmasq;
 pub mod firewall;
 pub mod interfaces;
 pub mod logs;
+pub mod notifications;
 pub mod services;
 pub mod settings;
 pub mod sqm;
@@ -62,6 +64,7 @@ pub use dnsmasq::*;
 pub use firewall::*;
 pub use interfaces::*;
 pub use logs::*;
+pub use notifications::*;
 pub use services::*;
 pub use settings::*;
 pub use sqm::*;

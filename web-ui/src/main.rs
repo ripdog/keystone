@@ -1,4 +1,6 @@
 //! Unprivileged frontend server. Listens only on loopback and actual LAN IPs.
+//! It also forwards the notification port to ntfy on loopback, so that ntfy
+//! needs no network access and is reachable only from LAN addresses.
 
 #[cfg(feature = "server")]
 use axum::{
@@ -17,10 +19,12 @@ use hyper_util::rt::TokioIo;
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
 };
 #[cfg(feature = "server")]
 use tokio::{
-    net::{TcpListener, UnixStream},
+    net::{TcpListener, TcpStream, UnixStream},
+    sync::Semaphore,
     task::JoinHandle,
     time::{self, Duration},
 };
@@ -33,6 +37,18 @@ use tracing::{error, info, warn};
 const DAEMON_SOCKET: &str = "/run/keystone/keystone.sock";
 #[cfg(feature = "server")]
 const HTTP_PORT: u16 = 8080;
+#[cfg(feature = "server")]
+const NOTIFICATIONS_PORT: u16 = keystone_core::notifications::NOTIFICATIONS_PORT;
+/// Subscriptions stay open, so this bounds what a LAN client can hold.
+#[cfg(feature = "server")]
+const MAX_NOTIFICATION_CONNECTIONS: usize = 256;
+
+/// The sockets the web service should be listening on.
+#[cfg(feature = "server")]
+struct Bindings {
+    http: HashSet<SocketAddr>,
+    notifications: HashSet<SocketAddr>,
+}
 
 #[cfg(feature = "server")]
 #[tokio::main]
@@ -58,27 +74,26 @@ async fn main() -> anyhow::Result<()> {
     // addresses so DHCP renewals, interface role changes and configured VLANs
     // are reflected without restarting the web process.
     let mut listeners: HashMap<SocketAddr, JoinHandle<()>> = HashMap::new();
+    let mut notification_listeners: HashMap<SocketAddr, JoinHandle<()>> = HashMap::new();
+    let notification_slots = Arc::new(Semaphore::new(MAX_NOTIFICATION_CONNECTIONS));
     let mut interval = time::interval(Duration::from_secs(5));
     loop {
         interval.tick().await;
-        let desired = match fetch_lan_bind_addresses().await {
-            Ok(addresses) => addresses,
+        let desired = match fetch_lan_bindings().await {
+            Ok(bindings) => bindings,
             Err(e) => {
                 warn!("Cannot refresh LAN bindings: {e}");
                 // Fail closed on role-discovery failures. Keep loopback usable.
-                loopback_addresses()
+                Bindings {
+                    http: loopback_addresses(),
+                    notifications: HashSet::new(),
+                }
             }
         };
 
-        for address in listeners.keys().copied().collect::<Vec<_>>() {
-            if !desired.contains(&address)
-                && let Some(handle) = listeners.remove(&address)
-            {
-                handle.abort();
-                info!("Unbound HTTP listener {address}");
-            }
-        }
-        for address in desired {
+        unbind_unwanted(&mut listeners, &desired.http);
+        unbind_unwanted(&mut notification_listeners, &desired.notifications);
+        for address in desired.http {
             if listeners.contains_key(&address) {
                 continue;
             }
@@ -96,6 +111,68 @@ async fn main() -> anyhow::Result<()> {
                 Err(e) => warn!("Unable to bind {address}: {e}"),
             }
         }
+        for address in desired.notifications {
+            if notification_listeners.contains_key(&address) {
+                continue;
+            }
+            match TcpListener::bind(address).await {
+                Ok(listener) => {
+                    let slots = Arc::clone(&notification_slots);
+                    let target =
+                        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), NOTIFICATIONS_PORT);
+                    let handle = tokio::spawn(forward_connections(listener, target, slots));
+                    notification_listeners.insert(address, handle);
+                    info!("Forwarding notifications on {address}");
+                }
+                Err(e) => warn!("Unable to bind {address}: {e}"),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+fn unbind_unwanted(
+    listeners: &mut HashMap<SocketAddr, JoinHandle<()>>,
+    desired: &HashSet<SocketAddr>,
+) {
+    for address in listeners.keys().copied().collect::<Vec<_>>() {
+        if !desired.contains(&address)
+            && let Some(handle) = listeners.remove(&address)
+        {
+            handle.abort();
+            info!("Unbound listener {address}");
+        }
+    }
+}
+
+/// Pass each connection on `listener` to `target` until either side closes. It
+/// copies bytes rather than parsing HTTP, because subscriptions are WebSockets
+/// and long-lived streams. ntfy decides what a client may do.
+#[cfg(feature = "server")]
+async fn forward_connections(listener: TcpListener, target: SocketAddr, slots: Arc<Semaphore>) {
+    loop {
+        let mut client = match listener.accept().await {
+            Ok((client, _)) => client,
+            Err(e) => {
+                warn!("Notification listener failed to accept: {e}");
+                time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        // Refusing is better than letting one client starve the others of
+        // file descriptors. The client reconnects later.
+        let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+            warn!("Too many notification connections; refusing one");
+            continue;
+        };
+        tokio::spawn(async move {
+            let _slot = slot;
+            // A failed connect means ntfy is stopped or restarting. Closing
+            // the client's connection makes it retry.
+            if let Ok(mut server) = TcpStream::connect(target).await {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+            }
+        });
     }
 }
 
@@ -124,23 +201,35 @@ fn loopback_addresses() -> HashSet<SocketAddr> {
 #[cfg(feature = "server")]
 fn addresses_to_bind(addrs: &[String]) -> HashSet<SocketAddr> {
     let mut result = loopback_addresses();
-    for candidate in addrs {
-        if let Ok(ip) = candidate.parse::<IpAddr>() {
-            // Never permit wildcard/multicast or unscoped link-local sockets.
-            if ip.is_unspecified()
-                || ip.is_multicast()
-                || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
-            {
-                continue;
-            }
-            result.insert(SocketAddr::new(ip, HTTP_PORT));
-        }
-    }
+    result.extend(lan_sockets(addrs, HTTP_PORT));
     result
 }
 
+/// Sockets for the notification port. No loopback: ntfy itself is listening
+/// there on the same port, and nothing local needs the forwarder.
 #[cfg(feature = "server")]
-async fn fetch_lan_bind_addresses() -> anyhow::Result<HashSet<SocketAddr>> {
+fn notification_addresses_to_bind(addrs: &[String], enabled: bool) -> HashSet<SocketAddr> {
+    if enabled {
+        lan_sockets(addrs, NOTIFICATIONS_PORT).collect()
+    } else {
+        HashSet::new()
+    }
+}
+
+#[cfg(feature = "server")]
+fn lan_sockets(addrs: &[String], port: u16) -> impl Iterator<Item = SocketAddr> + '_ {
+    addrs.iter().filter_map(move |candidate| {
+        let ip = candidate.parse::<IpAddr>().ok()?;
+        // Never permit wildcard/multicast or unscoped link-local sockets.
+        let unsuitable = ip.is_unspecified()
+            || ip.is_multicast()
+            || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
+        (!unsuitable).then_some(SocketAddr::new(ip, port))
+    })
+}
+
+#[cfg(feature = "server")]
+async fn fetch_lan_bindings() -> anyhow::Result<Bindings> {
     let stream = UnixStream::connect(DAEMON_SOCKET).await?;
     let io = TokioIo::new(stream);
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
@@ -160,7 +249,13 @@ async fn fetch_lan_bind_addresses() -> anyhow::Result<HashSet<SocketAddr>> {
     }
     let body = response.into_body().collect().await?.to_bytes();
     let payload: keystone_core::LanBindAddressesResponse = serde_json::from_slice(&body)?;
-    Ok(addresses_to_bind(&payload.addresses))
+    Ok(Bindings {
+        http: addresses_to_bind(&payload.addresses),
+        notifications: notification_addresses_to_bind(
+            &payload.addresses,
+            payload.notifications_enabled,
+        ),
+    })
 }
 
 #[cfg(feature = "server")]
@@ -265,6 +360,62 @@ mod tests {
             .unwrap();
         assert_eq!(health.status(), StatusCode::OK);
         std::fs::remove_dir_all(&dist).unwrap();
+    }
+
+    #[test]
+    fn notifications_bind_lan_addresses_only_while_enabled() {
+        let addresses = [
+            "192.168.1.1".to_string(),
+            "0.0.0.0".to_string(),
+            "fe80::1".to_string(),
+        ];
+        let bindings = notification_addresses_to_bind(&addresses, true);
+        assert!(bindings.contains(&SocketAddr::new(
+            "192.168.1.1".parse().unwrap(),
+            NOTIFICATIONS_PORT
+        )));
+        assert!(!bindings.iter().any(|socket| socket.ip().is_loopback()));
+        assert!(!bindings.iter().any(|socket| socket.ip().is_unspecified()));
+        assert!(
+            !bindings
+                .iter()
+                .any(|socket| socket.ip().to_string() == "fe80::1")
+        );
+        assert!(notification_addresses_to_bind(&addresses, false).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_forwarder_carries_both_directions_and_refuses_past_its_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = server.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 4];
+                    while stream.read_exact(&mut buffer).await.is_ok() {
+                        stream.write_all(&buffer).await.unwrap();
+                    }
+                });
+            }
+        });
+        let forwarder = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = forwarder.local_addr().unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        tokio::spawn(forward_connections(forwarder, target, slots));
+
+        let mut first = TcpStream::connect(address).await.unwrap();
+        first.write_all(b"ping").await.unwrap();
+        let mut reply = [0u8; 4];
+        first.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"ping");
+
+        // The one slot is taken, so this connection is closed straight away.
+        let mut second = TcpStream::connect(address).await.unwrap();
+        let mut rest = Vec::new();
+        assert_eq!(second.read_to_end(&mut rest).await.unwrap_or(0), 0);
     }
 
     #[test]

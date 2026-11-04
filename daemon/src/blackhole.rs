@@ -27,9 +27,9 @@ pub const TRIGGER_FAILURES: u32 = 3;
 /// happen.
 pub const RECOVERY_ROUNDS: u32 = 12;
 
-/// What the IPv4 gateway probe showed in one round.
+/// What one address family's gateway probe showed in one round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum V4Probe {
+pub enum Probe {
     /// No IPv4 default route through the interface: a lease problem, not this
     /// one, so it neither counts as a failure nor as health.
     NoRoute,
@@ -40,7 +40,7 @@ pub enum V4Probe {
 /// One round's evidence for one WAN interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Observation {
-    pub v4: V4Probe,
+    pub v4: Probe,
     /// The link works apart from IPv4: the IPv6 gateway answered, or, with no
     /// IPv6 on the WAN, the carrier is up and the IPv4 gateway's ARP entry
     /// resolves.
@@ -68,7 +68,7 @@ pub struct Detector {
 
 impl Detector {
     pub fn observe(&mut self, observation: Observation) -> Action {
-        let healthy = observation.v4 == V4Probe::Answered && observation.link_healthy;
+        let healthy = observation.v4 == Probe::Answered && observation.link_healthy;
 
         if self.spent {
             self.healthy_rounds = if healthy { self.healthy_rounds + 1 } else { 0 };
@@ -79,7 +79,7 @@ impl Detector {
             return Action::None;
         }
 
-        if observation.v4 == V4Probe::Silent && observation.link_healthy {
+        if observation.v4 == Probe::Silent && observation.link_healthy {
             self.failures += 1;
         } else {
             self.failures = 0;
@@ -133,11 +133,11 @@ mod tests {
     use super::*;
 
     const BROKEN: Observation = Observation {
-        v4: V4Probe::Silent,
+        v4: Probe::Silent,
         link_healthy: true,
     };
     const HEALTHY: Observation = Observation {
-        v4: V4Probe::Answered,
+        v4: Probe::Answered,
         link_healthy: true,
     };
 
@@ -178,11 +178,11 @@ mod tests {
     fn needs_a_healthy_link_and_an_ipv4_route() {
         let mut detector = Detector::default();
         let link_down = Observation {
-            v4: V4Probe::Silent,
+            v4: Probe::Silent,
             link_healthy: false,
         };
         let no_route = Observation {
-            v4: V4Probe::NoRoute,
+            v4: Probe::NoRoute,
             link_healthy: true,
         };
         for observation in [link_down, no_route] {

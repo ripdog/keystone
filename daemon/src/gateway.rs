@@ -1,7 +1,7 @@
 //! Continuous WAN gateway reachability monitoring. Routing data comes from the
 //! kernel; probes and rolling history are owned by the daemon, not HTTP requests.
 
-use crate::blackhole::{self, Action, Detector, Observation, V4Probe};
+use crate::blackhole::{self, Action, Detector, Observation, Probe};
 use crate::db::Database;
 use crate::dhcp_session;
 use keystone_core::{GatewayFamily, GatewaySample, GatewayStatus, InterfaceRole};
@@ -203,11 +203,11 @@ fn observe(
             .filter(move |(target, _)| target.interface == interface && target.family() == family)
     };
     let v4 = if probes(GatewayFamily::Ipv4).next().is_none() {
-        V4Probe::NoRoute
+        Probe::NoRoute
     } else if probes(GatewayFamily::Ipv4).any(|(_, latency)| latency.is_some()) {
-        V4Probe::Answered
+        Probe::Answered
     } else {
-        V4Probe::Silent
+        Probe::Silent
     };
     let link_healthy = if probes(GatewayFamily::Ipv6).next().is_some() {
         probes(GatewayFamily::Ipv6).any(|(_, latency)| latency.is_some())
@@ -409,7 +409,7 @@ mod tests {
             probe("wan0", "fe80::1", true),
         ];
         let seen = observe("wan0", &results, |_| unreachable!("IPv6 decides"));
-        assert_eq!(seen.v4, V4Probe::Silent);
+        assert_eq!(seen.v4, Probe::Silent);
         assert!(seen.link_healthy);
 
         let results = [
@@ -425,7 +425,7 @@ mod tests {
         let seen = observe("wan0", &results, |gateway| {
             gateway == Ipv4Addr::new(203, 0, 113, 1)
         });
-        assert_eq!(seen.v4, V4Probe::Silent);
+        assert_eq!(seen.v4, Probe::Silent);
         assert!(seen.link_healthy);
         assert!(!observe("wan0", &results, |_| false).link_healthy);
     }
@@ -437,9 +437,9 @@ mod tests {
             probe("wan0", "fe80::1", true),
         ];
         let seen = observe("wan0", &results, |_| false);
-        assert_eq!(seen.v4, V4Probe::NoRoute);
+        assert_eq!(seen.v4, Probe::NoRoute);
         let answered = [probe("wan0", "203.0.113.1", true)];
-        assert_eq!(observe("wan0", &answered, |_| true).v4, V4Probe::Answered);
+        assert_eq!(observe("wan0", &answered, |_| true).v4, Probe::Answered);
     }
 
     #[test]

@@ -8,6 +8,7 @@ license=("GPL-3.0-only")
 depends=("glibc" "sqlite" "nftables" "conntrack-tools" "systemd" "iproute2" "iputils" "ldns" "dnsmasq" "hwdata")
 optdepends=('miniupnpd-nft: UPnP IGD and NAT-PMP port mapping (AUR; the extra/miniupnpd build uses iptables and is unsupported)'
             'blocky-bin: DNS ad-blocking and encrypted upstream DNS (AUR)'
+            'ntfysh: LAN notifications that work while the WAN is down (AUR)'
             'avahi: multicast DNS, so the router answers to <hostname>.local'
             'hostapd: Wi-Fi access point'
             'iw: Wi-Fi interface detection and the access point station list'
@@ -48,6 +49,7 @@ package() {
   install -Dm644 "${startdir}/packaging/arch/keystone-daemon.service" "${pkgdir}/usr/lib/systemd/system/keystone-daemon.service"
   install -Dm644 "${startdir}/packaging/arch/keystone-web-ui.service" "${pkgdir}/usr/lib/systemd/system/keystone-web-ui.service"
   install -Dm644 "${startdir}/packaging/arch/keystone-blocky.service" "${pkgdir}/usr/lib/systemd/system/keystone-blocky.service"
+  install -Dm644 "${startdir}/packaging/arch/keystone-ntfy.service" "${pkgdir}/usr/lib/systemd/system/keystone-ntfy.service"
   install -Dm644 "${startdir}/packaging/arch/miniupnpd.service.d/keystone.conf" "${pkgdir}/usr/lib/systemd/system/miniupnpd.service.d/keystone.conf"
   install -Dm644 "${startdir}/packaging/arch/hostapd@.service.d/keystone.conf" "${pkgdir}/usr/lib/systemd/system/hostapd@.service.d/keystone.conf"
   install -Dm644 "${startdir}/packaging/arch/systemd-networkd.service.d/keystone.conf" "${pkgdir}/usr/lib/systemd/system/systemd-networkd.service.d/keystone.conf"

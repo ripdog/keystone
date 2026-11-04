@@ -1,0 +1,51 @@
+[Unit]
+Description=Keystone LAN notifications (ntfy)
+Documentation=https://docs.ntfy.sh
+
+[Service]
+Type=simple
+# Keystone owns this unit so that it does not depend on the packaging of the
+# ntfysh AUR package. Keystone writes the configuration; ntfy only reads it.
+ExecStart=/usr/bin/ntfy serve --config /etc/keystone-ntfy/server.yml
+Restart=on-failure
+RestartSec=5
+
+# Run as a transient unprivileged user. The state directory holds the message
+# cache and ntfy's account database.
+DynamicUser=yes
+StateDirectory=keystone-ntfy
+StateDirectoryMode=0700
+
+# ntfy listens on a loopback port above 1024, so no capability is needed.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# Filesystem and device restrictions. The configuration is read-only here, and
+# the only writable location is the state directory above.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+# ntfy talks only to the daemon and the web service, both on loopback. The web
+# service forwards LAN clients, so this holds whatever the configuration says:
+# it can neither be reached from elsewhere nor reach anything itself.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=keystone-ntfy
+
+[Install]
+WantedBy=multi-user.target

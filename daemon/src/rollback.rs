@@ -19,7 +19,7 @@ use tracing::{error, info, warn};
 
 use crate::db::Database;
 use crate::snapshots::{self, SnapshotStatus};
-use crate::{blocky, caddy, dnsmasq, mdns, sqm, upnp, wireless};
+use crate::{blocky, caddy, dnsmasq, mdns, notifications, sqm, upnp, wireless};
 
 /// Settle the snapshot of a rolled back apply session and undo its
 /// configuration. Failures are logged: the rollback itself already happened.
@@ -90,6 +90,11 @@ async fn reapply_services(db: &Database, components: &[Component]) {
         Component::Caddy,
         "Caddy",
         caddy::apply_caddy_config(db.pool())
+    );
+    reapply!(
+        Component::Notifications,
+        "Notifications",
+        notifications::apply_saved(db)
     );
 }
 

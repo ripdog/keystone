@@ -24,8 +24,15 @@ pub const CADDY_MAIN_CONFIG: &str = "/etc/caddy/Caddyfile";
 /// The port that keystone-web-ui listens on (internal)
 const KEYSTONE_WEB_UI_PORT: u16 = 8080;
 
-/// Ports used by other Keystone-managed services (DNS and DHCP).
-const RESERVED_SERVICE_PORTS: [(u16, &str); 2] = [(53, "DNS"), (67, "DHCP")];
+/// Ports used by other Keystone-managed services.
+const RESERVED_SERVICE_PORTS: [(u16, &str); 3] = [
+    (53, "DNS"),
+    (67, "DHCP"),
+    (
+        keystone_core::notifications::NOTIFICATIONS_PORT,
+        "LAN notifications",
+    ),
+];
 
 /// Last LAN IP Caddy was configured with; used to notice address changes.
 const LAST_BIND_IP_PATH: &str = "/var/lib/keystone/caddy-bind-ip";

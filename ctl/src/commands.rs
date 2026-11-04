@@ -68,7 +68,7 @@ pub enum Commands {
         token: Option<String>,
     },
 
-    /// Apply all saved configuration (networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy)
+    /// Apply all saved configuration (networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy, notifications)
     Apply {
         /// JWT token for authentication (reads from file if not provided)
         #[arg(short, long, env = "KEYSTONE_TOKEN")]
@@ -118,7 +118,7 @@ pub enum Commands {
     /// Show the configuration files the saved settings would deploy
     ///
     /// Nothing is written to disk. Omit COMPONENT to show every component:
-    /// networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq or caddy.
+    /// networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy or notifications.
     Preview {
         /// Show only this component (e.g. `keystonectl preview dnsmasq`)
         #[arg(value_parser = parse_component)]
@@ -151,7 +151,7 @@ pub enum ChangesAction {
     /// Nothing is applied to the system. Omit --component to discard every
     /// changed component.
     Discard {
-        /// Component to discard: networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq or caddy (repeatable)
+        /// Component to discard: networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy or notifications (repeatable)
         #[arg(long = "component", value_parser = parse_component)]
         components: Vec<Component>,
     },
@@ -192,7 +192,7 @@ pub enum SnapshotsCommands {
         /// Snapshot id
         id: i64,
 
-        /// Restore only this component: networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq or caddy (repeatable)
+        /// Restore only this component: networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy or notifications (repeatable)
         #[arg(long = "component", value_parser = parse_component)]
         components: Vec<Component>,
 

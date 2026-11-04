@@ -127,6 +127,7 @@ pub(crate) const MANAGED_UNITS: &[&str] = &[
     "avahi-daemon.service",
     "avahi-daemon.socket",
     "keystone-blocky.service",
+    "keystone-ntfy.service",
     "sshd.service",
 ];
 

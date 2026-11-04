@@ -10,6 +10,7 @@ use crate::blocky::*;
 use crate::capture::*;
 use crate::changes::*;
 use crate::diagnostics::*;
+use crate::notifications::*;
 use crate::sqm::*;
 use crate::upnp::*;
 use crate::wireless::*;
@@ -134,6 +135,8 @@ endpoints! {
     SaveBlockyConfig: Put "/blocky/config", SaveBlockyConfigRequest => SaveBlockyConfigResponse;
 
     PauseBlocky: Post "/blocky/pause", BlockyPauseRequest => BlockyActionResponse;
+
+    SaveNotificationsConfig: Put "/notifications/config", SaveNotificationsConfigRequest => SaveNotificationsConfigResponse;
 
     /// Start one network diagnostic (ping, traceroute, DNS lookup or TCP check).
     /// Its output is read from `GET /diagnostics/jobs/{id}?after=<offset>`.

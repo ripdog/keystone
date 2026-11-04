@@ -41,6 +41,8 @@ nix = { version = "0.30.1", features = ["user", "fs"] }
 
 # Authentication
 argon2.workspace = true
+# ntfy's account passwords must be bcrypt hashes.
+bcrypt = "0.17"
 # OS RNG for Argon2 password salts.
 password-hash = { version = "0.5", features = ["getrandom"] }
 jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }

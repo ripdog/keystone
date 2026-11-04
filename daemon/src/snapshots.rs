@@ -94,6 +94,7 @@ pub const CONFIG_TABLES: &[&str] = &[
     "blocky_group_sources",
     "blocky_client_groups",
     "wireless_config",
+    "notifications_config",
 ];
 
 /// Tables that are never captured into or restored from a snapshot: accounts
@@ -109,6 +110,8 @@ pub const NON_CONFIG_TABLES: &[&str] = &[
     "users",
     // Token signing secret.
     "jwt_key",
+    // The daemon's own ntfy token, which a restore must not change.
+    "notifications_credentials",
     // Pending rollback bookkeeping for the live firewall.
     "firewall_rollback_state",
     // Last confirmed ruleset: describes what is live, not what is configured.
@@ -145,7 +148,9 @@ pub const RETIRED_TABLES: &[&str] = &[
 /// Every table in [`CONFIG_TABLES`] maps to exactly one component, so a
 /// component's rows can be restored without touching the others.
 pub fn component_of(table: &str) -> Option<Component> {
-    use Component::{Blocky, Caddy, Dnsmasq, Firewall, Networkd, Sqm, Upnp, Wireless};
+    use Component::{
+        Blocky, Caddy, Dnsmasq, Firewall, Networkd, Notifications, Sqm, Upnp, Wireless,
+    };
     Some(match table {
         "managed_interfaces"
         | "interface_config"
@@ -193,6 +198,7 @@ pub fn component_of(table: &str) -> Option<Component> {
         | "blocky_client_groups" => Blocky,
         "wireless_config" => Wireless,
         "caddy_config" => Caddy,
+        "notifications_config" => Notifications,
         _ => return None,
     })
 }

@@ -17,6 +17,7 @@ use crate::dnsmasq;
 use crate::firewall::DEFAULT_CONFIRM_TIMEOUT_SECS;
 use crate::firewall::FirewallApplyManager;
 use crate::networkd::NetworkdApplyManager;
+use crate::notifications;
 use crate::snapshots;
 use crate::sqm;
 use crate::upnp;
@@ -74,6 +75,7 @@ fn component_skipped(message: impl Into<String>) -> ComponentResult {
 ///    so that dnsmasq never forwards to a Blocky that is not running
 /// 7. Apply dnsmasq configuration (DNS/DHCP)
 /// 8. Apply Caddy configuration (web server)
+/// 9. Apply LAN notifications (ntfy)
 ///
 /// If any component fails, subsequent components are still attempted to avoid
 /// leaving the system in an inconsistent state. A configuration snapshot is
@@ -281,6 +283,20 @@ pub async fn apply_all(
         }
     };
 
+    // 7. Apply LAN notifications (ntfy)
+    info!("Applying notification configuration...");
+    components.notifications = match notifications::apply_saved(db).await {
+        Ok(()) => {
+            info!("Notifications: applied successfully");
+            component_success("Applied successfully")
+        }
+        Err(e) => {
+            error!("Notifications failed: {e:#}");
+            all_success = false;
+            component_failure(format!("{e:#}"))
+        }
+    };
+
     // Build summary message
     let message = if all_success {
         if firewall_pending {
@@ -311,6 +327,7 @@ pub async fn apply_all(
             Component::Wireless,
             Component::Dnsmasq,
             Component::Caddy,
+            Component::Notifications,
         ];
         if !components.firewall.skipped {
             applied.push(Component::Firewall);
@@ -341,6 +358,7 @@ fn format_failed_components(components: &ApplyComponentResults) -> String {
         ("wireless", &components.wireless),
         ("dnsmasq", &components.dnsmasq),
         ("caddy", &components.caddy),
+        ("notifications", &components.notifications),
     ]
     .into_iter()
     .filter(|(_, result)| !result.success && !result.skipped)
@@ -417,6 +435,7 @@ mod tests {
             wireless: component_success("applied"),
             dnsmasq: component_failure("address already in use"),
             caddy: component_skipped("not configured"),
+            notifications: component_success("applied"),
         };
         assert_eq!(
             format_failed_components(&components),

@@ -121,6 +121,18 @@ async fn generate(component: Component, db: &Database) -> Result<Generated> {
             crate::caddy::CADDYFILE_PATH.to_string(),
             crate::caddy::preview_caddyfile(db.pool()).await?,
         )]),
+        // The ntfy configuration, or nothing while notifications are off.
+        Component::Notifications => {
+            let config = crate::notifications::preview_config(db).await?;
+            if config.is_empty() {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([(
+                    crate::notifications::config::NTFY_CONFIG_PATH.to_string(),
+                    config,
+                )])
+            }
+        }
     })
 }
 

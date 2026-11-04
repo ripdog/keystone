@@ -15,6 +15,7 @@ Optional features, each enabled by installing its package:
 | DNS ad-blocking, encrypted upstream DNS | `blocky-bin` (AUR) | Keystone supplies its own `keystone-blocky.service` |
 | UPnP / NAT-PMP | `miniupnpd-nft` (AUR) | The `extra/miniupnpd` build uses iptables and is **not** supported |
 | HTTPS for the web UI | `caddy` | Configured from the web UI; supports DNS-challenge certificates |
+| LAN notifications (WAN outage alerts) | `ntfysh` (AUR) | Keystone supplies its own `keystone-ntfy.service` |
 | `<hostname>.local` name | `avahi` | Per-interface mDNS toggle |
 | Wi-Fi access point | `hostapd`, `iw` | Managed as the "Wireless" component |
 | Packet capture page | `tcpdump` | Diagnostics → Packet Capture |
@@ -81,7 +82,7 @@ keystonectl --help               # everything else; shell completions are instal
 | `/var/lib/keystone/keystone.db` | SQLite database holding all configuration (mode 0700 directory) |
 | `/run/keystone/keystone.sock` | Daemon API socket (group `keystone`, mode 0660) |
 | `/usr/share/keystone/dist/` | Compiled web frontend |
-| `/etc/systemd/network/`, `/etc/nftables.conf`, `/etc/dnsmasq.conf`, `/etc/caddy/`, `/etc/hostapd/`, `/etc/miniupnpd/`, `/etc/keystone-blocky/`, `/etc/avahi/` | Files Keystone generates for the services it manages. Don't edit them by hand; changes are overwritten on the next apply |
+| `/etc/systemd/network/`, `/etc/nftables.conf`, `/etc/dnsmasq.conf`, `/etc/caddy/`, `/etc/hostapd/`, `/etc/miniupnpd/`, `/etc/keystone-blocky/`, `/etc/keystone-ntfy/`, `/etc/avahi/` | Files Keystone generates for the services it manages. Don't edit them by hand; changes are overwritten on the next apply |
 
 The web UI listens on port **8080**, only on loopback and the router's configured LAN addresses, never on the WAN.
 

@@ -27,6 +27,7 @@ mod log_level;
 mod logs;
 mod mdns;
 mod networkd;
+mod notifications;
 mod rollback;
 mod snapshot_validation;
 mod snapshots;
@@ -277,6 +278,9 @@ async fn main() -> anyhow::Result<()> {
         firewall: applies_firewall.clone(),
     };
 
+    // Create notification state for the LAN notification routes
+    let notifications_state = notifications::routes::NotificationsState { db: db.clone() };
+
     // Create Blocky state for DNS filtering routes
     let blocky_state = blocky::routes::BlockyState {
         db: db.clone(),
@@ -333,6 +337,10 @@ async fn main() -> anyhow::Result<()> {
         .merge(sqm::routes::sqm_routes(sqm_state))
         // Merge UPnP / NAT-PMP routes
         .merge(upnp::routes::upnp_routes(upnp_state))
+        // Merge LAN notification routes
+        .merge(notifications::routes::notifications_routes(
+            notifications_state,
+        ))
         // Merge Wi-Fi access point routes
         .merge(wireless::routes::wireless_routes(wireless_state))
         // Merge DNS filtering (Blocky) routes
@@ -500,15 +508,21 @@ fn lan_bind_interface_names(
 async fn lan_bind_addresses(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<keystone_core::LanBindAddressesResponse>, AppError> {
+    Ok(Json(keystone_core::LanBindAddressesResponse {
+        addresses: lan_addresses(&state.db).await?,
+        notifications_enabled: notifications::load_config(state.db.pool()).await?.enabled,
+    }))
+}
+
+/// The routable addresses currently assigned to enabled LAN interfaces.
+pub(crate) async fn lan_addresses(db: &Database) -> anyhow::Result<Vec<String>> {
     use std::collections::HashSet;
 
-    let bridges = state.db.get_all_bridges().await?;
-    let lan_names = lan_bind_interface_names(&state.db.get_interface_configs().await?, &bridges);
+    let bridges = db.get_all_bridges().await?;
+    let lan_names = lan_bind_interface_names(&db.get_interface_configs().await?, &bridges);
 
     if lan_names.is_empty() {
-        return Ok(Json(keystone_core::LanBindAddressesResponse {
-            addresses: vec![],
-        }));
+        return Ok(Vec::new());
     }
 
     let output = tokio::process::Command::new("ip")
@@ -516,11 +530,10 @@ async fn lan_bind_addresses(
         .output()
         .await?;
     if !output.status.success() {
-        return Err(anyhow::anyhow!(
+        anyhow::bail!(
             "Cannot enumerate LAN addresses: {}",
             String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
+        );
     }
 
     let interfaces: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)?;
@@ -550,7 +563,7 @@ async fn lan_bind_addresses(
     }
     let mut addresses: Vec<_> = addresses.into_iter().collect();
     addresses.sort();
-    Ok(Json(keystone_core::LanBindAddressesResponse { addresses }))
+    Ok(addresses)
 }
 
 /// GET /system-status - Get system status checks (public endpoint)
@@ -1749,7 +1762,7 @@ async fn networkd_status(
     Ok(Json(state.firewall_manager.status().await))
 }
 
-/// POST /apply-all - Apply all configuration (networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy)
+/// POST /apply-all - Apply all configuration (networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy, notifications)
 async fn apply_all(
     State(state): State<Arc<AppState>>,
     actor: Option<Extension<Actor>>,

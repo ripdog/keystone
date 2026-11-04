@@ -95,6 +95,7 @@ pub fn apply_all(response: &ApplyAllResponse, show_pending: bool) {
         ("wireless", &response.components.wireless),
         ("dnsmasq", &response.components.dnsmasq),
         ("caddy", &response.components.caddy),
+        ("notifications", &response.components.notifications),
     ];
     for (name, result) in components {
         let mark = if result.skipped {

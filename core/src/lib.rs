@@ -11,6 +11,7 @@ pub mod blocky;
 pub mod capture;
 pub mod changes;
 pub mod diagnostics;
+pub mod notifications;
 pub mod sqm;
 pub mod upnp;
 pub mod validation;
@@ -3139,6 +3140,8 @@ pub struct ApplyComponentResults {
     pub wireless: ComponentResult,
     pub dnsmasq: ComponentResult,
     pub caddy: ComponentResult,
+    #[serde(default)]
+    pub notifications: ComponentResult,
 }
 
 /// Result for a single component
@@ -3154,6 +3157,9 @@ pub struct ComponentResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LanBindAddressesResponse {
     pub addresses: Vec<String>,
+    /// Also forward the notification port from these addresses.
+    #[serde(default)]
+    pub notifications_enabled: bool,
 }
 
 /// Login request containing username and password

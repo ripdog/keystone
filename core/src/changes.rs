@@ -25,11 +25,13 @@ pub enum Component {
     Wireless,
     Dnsmasq,
     Caddy,
+    /// LAN notifications served by ntfy.
+    Notifications,
 }
 
 impl Component {
     /// Every component, in apply order.
-    pub const ALL: [Component; 8] = [
+    pub const ALL: [Component; 9] = [
         Component::Networkd,
         Component::Firewall,
         Component::Sqm,
@@ -38,6 +40,7 @@ impl Component {
         Component::Wireless,
         Component::Dnsmasq,
         Component::Caddy,
+        Component::Notifications,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -50,6 +53,7 @@ impl Component {
             Component::Wireless => "wireless",
             Component::Dnsmasq => "dnsmasq",
             Component::Caddy => "caddy",
+            Component::Notifications => "notifications",
         }
     }
 
@@ -73,7 +77,7 @@ impl FromStr for Component {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::parse(value).ok_or_else(|| {
             format!(
-                "unknown component {value:?}; expected one of networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy"
+                "unknown component {value:?}; expected one of networkd, firewall, sqm, upnp, blocky, wireless, dnsmasq, caddy, notifications"
             )
         })
     }
@@ -296,6 +300,8 @@ pub struct ComponentBaselines {
     pub wireless: Option<i64>,
     pub dnsmasq: Option<i64>,
     pub caddy: Option<i64>,
+    #[serde(default)]
+    pub notifications: Option<i64>,
 }
 
 impl ComponentBaselines {
@@ -309,6 +315,7 @@ impl ComponentBaselines {
             Component::Wireless => self.wireless,
             Component::Dnsmasq => self.dnsmasq,
             Component::Caddy => self.caddy,
+            Component::Notifications => self.notifications,
         }
     }
 
@@ -322,6 +329,7 @@ impl ComponentBaselines {
             Component::Wireless => self.wireless = id,
             Component::Dnsmasq => self.dnsmasq = id,
             Component::Caddy => self.caddy = id,
+            Component::Notifications => self.notifications = id,
         }
     }
 }

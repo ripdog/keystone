@@ -17,7 +17,7 @@ Browser ──HTTP(S)──> keystone-web-ui (unprivileged, :8080 on loopback + 
                           keystone-daemon    └── keystonectl
                             (root, SQLite)
                                   │
-   systemd-networkd · nftables · dnsmasq · Blocky · miniupnpd · hostapd · Caddy · avahi · tc
+   systemd-networkd · nftables · dnsmasq · Blocky · miniupnpd · hostapd · Caddy · avahi · ntfy · tc
 ```
 
 ## Security model
@@ -26,11 +26,11 @@ Browser ──HTTP(S)──> keystone-web-ui (unprivileged, :8080 on loopback + 
 - **No default credentials.** The first administrator is created locally by root with `keystonectl bootstrap-admin`, which only works while no users exist. Passwords are hashed with Argon2; sessions are JWTs signed with a key generated on first start and stored in the database. Failed logins are rate-limited.
 - **Untrusted input.** Everything arriving over the API is validated at the daemon boundary against typed models from `core/`. Input is never interpolated into shell commands; external tools are invoked with argument vectors, and generated config files are written atomically.
 - **Network exposure.** The web service asks the daemon for the router's LAN addresses and binds only those plus loopback, never a wildcard address and never the WAN. Use Caddy for HTTPS.
-- **Sandboxing.** `keystone-daemon.service` runs with `ProtectSystem=strict` and an explicit `ReadWritePaths=` list covering only the files Keystone generates, a bounded capability set, and `NoNewPrivileges`. The web UI and Blocky units are sandboxed more tightly still (see [`packaging/arch/`](../packaging/arch)). Writable directories are pre-created by `tmpfiles.d` so they exist before the sandbox is built.
+- **Sandboxing.** `keystone-daemon.service` runs with `ProtectSystem=strict` and an explicit `ReadWritePaths=` list covering only the files Keystone generates, a bounded capability set, and `NoNewPrivileges`. The web UI, Blocky and ntfy units are sandboxed more tightly still (see [`packaging/arch/`](../packaging/arch)). Writable directories are pre-created by `tmpfiles.d` so they exist before the sandbox is built.
 
 ## Configuration lifecycle
 
-All configuration lives in the SQLite database and is split into independent **components**: `networkd`, `firewall`, `sqm`, `upnp`, `blocky`, `wireless`, `dnsmasq` and `caddy`. Each is generated into its own files or kernel state by its own apply step.
+All configuration lives in the SQLite database and is split into independent **components**: `networkd`, `firewall`, `sqm`, `upnp`, `blocky`, `wireless`, `dnsmasq`, `caddy` and `notifications`. Each is generated into its own files or kernel state by its own apply step.
 
 1. **Edit.** Changes made in the UI or CLI are saved to the database only; they are *pending*. `keystonectl changes` (or the pending-changes banner in the UI) shows what differs from the last applied state, per component, and `keystonectl discard` reverts it.
 2. **Apply.** Applying generates the files, swaps them in, and restarts or reloads the affected services. Network and firewall applies start a **60-second rollback timer**.

@@ -4,6 +4,7 @@
 //! - `db`: the saved settings and the publish credentials.
 //! - `apply`: writing the configuration, the service and the pending preview.
 //! - `publish`: sending notifications to ntfy on loopback.
+//! - `outage`: turning gateway probes into WAN outage notifications.
 //! - `routes`: the HTTP API.
 //!
 //! ntfy has no network access beyond loopback (see `keystone-ntfy.service`) and
@@ -13,6 +14,7 @@
 pub mod apply;
 pub mod config;
 pub mod db;
+pub mod outage;
 pub mod publish;
 pub mod routes;
 

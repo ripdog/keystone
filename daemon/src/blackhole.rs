@@ -30,8 +30,8 @@ pub const RECOVERY_ROUNDS: u32 = 12;
 /// What one address family's gateway probe showed in one round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probe {
-    /// No IPv4 default route through the interface: a lease problem, not this
-    /// one, so it neither counts as a failure nor as health.
+    /// No default route through the interface. For the detector here that is a
+    /// lease problem, so it neither counts as a failure nor as health.
     NoRoute,
     Answered,
     Silent,

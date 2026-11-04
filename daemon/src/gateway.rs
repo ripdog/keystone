@@ -4,6 +4,8 @@
 use crate::blackhole::{self, Action, Detector, Observation, Probe};
 use crate::db::Database;
 use crate::dhcp_session;
+use crate::notifications::Notifier;
+use crate::notifications::outage::{self, Tracker};
 use keystone_core::{GatewayFamily, GatewaySample, GatewayStatus, InterfaceRole};
 use std::{
     collections::{HashMap, HashSet},
@@ -35,13 +37,14 @@ impl Target {
 pub type GatewaySnapshot = Arc<RwLock<Vec<GatewayStatus>>>;
 
 /// Start a single sampler at daemon startup. It outlives dashboard visitors.
-pub fn start(db: Database) -> GatewaySnapshot {
+pub fn start(db: Database, notifier: Notifier) -> GatewaySnapshot {
     let snapshot: GatewaySnapshot = Arc::new(RwLock::new(Vec::new()));
     let output = Arc::clone(&snapshot);
     tokio::spawn(async move {
         let mut ticker = time::interval(INTERVAL);
         ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut detectors: HashMap<String, Detector> = HashMap::new();
+        let mut trackers: HashMap<String, Tracker> = HashMap::new();
         loop {
             ticker.tick().await;
             let configs = match db.get_interface_configs().await {
@@ -92,7 +95,8 @@ pub fn start(db: Database) -> GatewaySnapshot {
                 }
             }
 
-            check_blackholes(&mut detectors, &auto_reset, &results);
+            check_blackholes(&mut detectors, &auto_reset, &results, &notifier);
+            check_outages(&mut trackers, &wans, &results, now, &notifier);
 
             let mut statuses = output.write().await;
             // Retain a lost gateway as red until its route returns. Forget it
@@ -156,6 +160,7 @@ fn check_blackholes(
     detectors: &mut HashMap<String, Detector>,
     enabled: &HashSet<String>,
     results: &[(Target, Option<f64>)],
+    notifier: &Notifier,
 ) {
     detectors.retain(|name, _| enabled.contains(name));
     let busy = dhcp_session::reset_in_progress();
@@ -178,6 +183,7 @@ fn check_blackholes(
                     "{name}: the IPv4 gateway has not answered for {} probes while the link is healthy; resetting the DHCP session",
                     blackhole::TRIGGER_FAILURES
                 );
+                notifier.send(outage::dhcp_reset_notification(name));
                 let name = name.clone();
                 tokio::spawn(async move {
                     match dhcp_session::start_reset(&name).await {
@@ -187,6 +193,51 @@ fn check_blackholes(
                 });
             }
         }
+    }
+}
+
+/// Feed this round's probes to the per-interface outage trackers and queue what
+/// they announce. A reset or rename holds the link down on purpose, and says so.
+fn check_outages(
+    trackers: &mut HashMap<String, Tracker>,
+    wans: &HashSet<String>,
+    results: &[(Target, Option<f64>)],
+    now_ms: u64,
+    notifier: &Notifier,
+) {
+    trackers.retain(|name, _| wans.contains(name));
+    let busy = dhcp_session::reset_in_progress();
+    for name in wans {
+        let tracker = trackers.entry(name.clone()).or_default();
+        if busy {
+            tracker.pause();
+            continue;
+        }
+        let v4 = family_probe(name, GatewayFamily::Ipv4, results);
+        let v6 = family_probe(name, GatewayFamily::Ipv6, results);
+        for notification in tracker.observe(name, v4, v6, now_ms) {
+            warn!("{}: {}", notification.title, notification.message);
+            notifier.send(notification);
+        }
+    }
+}
+
+/// What this round's probes of one address family show about `interface`.
+fn family_probe(
+    interface: &str,
+    family: GatewayFamily,
+    results: &[(Target, Option<f64>)],
+) -> Probe {
+    let mut probes = results
+        .iter()
+        .filter(|(target, _)| target.interface == interface && target.family() == family)
+        .peekable();
+    if probes.peek().is_none() {
+        Probe::NoRoute
+    } else if probes.any(|(_, latency)| latency.is_some()) {
+        Probe::Answered
+    } else {
+        Probe::Silent
     }
 }
 
@@ -202,13 +253,7 @@ fn observe(
             .iter()
             .filter(move |(target, _)| target.interface == interface && target.family() == family)
     };
-    let v4 = if probes(GatewayFamily::Ipv4).next().is_none() {
-        Probe::NoRoute
-    } else if probes(GatewayFamily::Ipv4).any(|(_, latency)| latency.is_some()) {
-        Probe::Answered
-    } else {
-        Probe::Silent
-    };
+    let v4 = family_probe(interface, GatewayFamily::Ipv4, results);
     let link_healthy = if probes(GatewayFamily::Ipv6).next().is_some() {
         probes(GatewayFamily::Ipv6).any(|(_, latency)| latency.is_some())
     } else {

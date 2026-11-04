@@ -102,7 +102,7 @@ impl AppState {
     ) -> Self {
         Self {
             auth,
-            gateways: gateway::start(db.clone()),
+            gateways: gateway::start(db.clone(), notifications::Notifier::start(db.clone())),
             traffic: traffic::start(),
             client_traffic: client_traffic::start(db.clone()),
             db,

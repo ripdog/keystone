@@ -5,6 +5,7 @@
 
 mod apply;
 mod auth;
+mod blackhole;
 mod blocky;
 mod bridge_convert;
 mod caddy;

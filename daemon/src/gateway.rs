@@ -1,16 +1,18 @@
 //! Continuous WAN gateway reachability monitoring. Routing data comes from the
 //! kernel; probes and rolling history are owned by the daemon, not HTTP requests.
 
+use crate::blackhole::{self, Action, Detector, Observation, V4Probe};
 use crate::db::Database;
+use crate::dhcp_session;
 use keystone_core::{GatewayFamily, GatewaySample, GatewayStatus, InterfaceRole};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{process::Command, sync::RwLock, task::JoinSet, time};
-use tracing::warn;
+use tracing::{info, warn};
 
 const INTERVAL: Duration = Duration::from_secs(5);
 const HISTORY_LEN: usize = 60; // Five minutes, including unsuccessful probes.
@@ -39,6 +41,7 @@ pub fn start(db: Database) -> GatewaySnapshot {
     tokio::spawn(async move {
         let mut ticker = time::interval(INTERVAL);
         ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let mut detectors: HashMap<String, Detector> = HashMap::new();
         loop {
             ticker.tick().await;
             let configs = match db.get_interface_configs().await {
@@ -49,13 +52,22 @@ pub fn start(db: Database) -> GatewaySnapshot {
                 }
             };
             let wans: HashSet<String> = configs
-                .into_iter()
+                .iter()
                 .filter(|cfg| {
                     cfg.enabled
                         && cfg.role == InterfaceRole::WAN
                         && keystone_core::validation::interface_name(&cfg.name).is_ok()
                 })
-                .map(|cfg| cfg.name)
+                .map(|cfg| cfg.name.clone())
+                .collect();
+            let auto_reset: HashSet<String> = configs
+                .iter()
+                .filter(|cfg| {
+                    cfg.auto_reset_dhcp
+                        && dhcp_session::uses_dhcpv4(cfg)
+                        && wans.contains(&cfg.name)
+                })
+                .map(|cfg| cfg.name.clone())
                 .collect();
             let targets = discover_gateways(&wans);
             let now = SystemTime::now()
@@ -79,6 +91,8 @@ pub fn start(db: Database) -> GatewaySnapshot {
                     results.push(item);
                 }
             }
+
+            check_blackholes(&mut detectors, &auto_reset, &results);
 
             let mut statuses = output.write().await;
             // Retain a lost gateway as red until its route returns. Forget it
@@ -133,6 +147,77 @@ pub fn start(db: Database) -> GatewaySnapshot {
         }
     });
     snapshot
+}
+
+/// Feed this round's probes to the per-interface blackhole detectors and start
+/// a DHCP session reset where one asks for it. The reset runs in its own task:
+/// it reads the lease through `networkctl`, which must not stall sampling.
+fn check_blackholes(
+    detectors: &mut HashMap<String, Detector>,
+    enabled: &HashSet<String>,
+    results: &[(Target, Option<f64>)],
+) {
+    detectors.retain(|name, _| enabled.contains(name));
+    let busy = dhcp_session::reset_in_progress();
+    for name in enabled {
+        let detector = detectors.entry(name.clone()).or_default();
+        if busy {
+            detector.pause();
+            continue;
+        }
+        let observation = observe(name, results, |gateway| {
+            blackhole::link_healthy_without_ipv6(name, gateway)
+        });
+        match detector.observe(observation) {
+            Action::None => {}
+            Action::Rearmed => {
+                info!("{name}: IPv4 connectivity is back; automatic DHCP reset re-armed")
+            }
+            Action::Reset => {
+                warn!(
+                    "{name}: the IPv4 gateway has not answered for {} probes while the link is healthy; resetting the DHCP session",
+                    blackhole::TRIGGER_FAILURES
+                );
+                let name = name.clone();
+                tokio::spawn(async move {
+                    match dhcp_session::start_reset(&name).await {
+                        Ok(message) => info!("{name}: {message}"),
+                        Err(error) => warn!("{name}: automatic DHCP reset failed: {error:#}"),
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// What this round's probes show about `interface`. `without_ipv6` judges the
+/// link from the IPv4 gateway's address when the WAN has no IPv6 gateway.
+fn observe(
+    interface: &str,
+    results: &[(Target, Option<f64>)],
+    without_ipv6: impl Fn(Ipv4Addr) -> bool,
+) -> Observation {
+    let probes = |family: GatewayFamily| {
+        results
+            .iter()
+            .filter(move |(target, _)| target.interface == interface && target.family() == family)
+    };
+    let v4 = if probes(GatewayFamily::Ipv4).next().is_none() {
+        V4Probe::NoRoute
+    } else if probes(GatewayFamily::Ipv4).any(|(_, latency)| latency.is_some()) {
+        V4Probe::Answered
+    } else {
+        V4Probe::Silent
+    };
+    let link_healthy = if probes(GatewayFamily::Ipv6).next().is_some() {
+        probes(GatewayFamily::Ipv6).any(|(_, latency)| latency.is_some())
+    } else {
+        probes(GatewayFamily::Ipv4).any(|(target, _)| match target.address {
+            IpAddr::V4(gateway) => without_ipv6(gateway),
+            IpAddr::V6(_) => false,
+        })
+    };
+    Observation { v4, link_healthy }
 }
 
 fn add_sample(status: &mut GatewayStatus, timestamp_ms: u64, latency_ms: Option<f64>) {
@@ -305,6 +390,56 @@ mod tests {
         }
         assert_eq!(status.history.len(), HISTORY_LEN);
         assert_eq!(status.packet_loss_percent, 0.0);
+    }
+
+    fn probe(interface: &str, address: &str, answered: bool) -> (Target, Option<f64>) {
+        (
+            Target {
+                interface: interface.to_owned(),
+                address: address.parse().unwrap(),
+            },
+            answered.then_some(1.0),
+        )
+    }
+
+    #[test]
+    fn ipv6_answering_while_ipv4_is_silent_is_a_blackhole() {
+        let results = [
+            probe("wan0", "203.0.113.1", false),
+            probe("wan0", "fe80::1", true),
+        ];
+        let seen = observe("wan0", &results, |_| unreachable!("IPv6 decides"));
+        assert_eq!(seen.v4, V4Probe::Silent);
+        assert!(seen.link_healthy);
+
+        let results = [
+            probe("wan0", "203.0.113.1", false),
+            probe("wan0", "fe80::1", false),
+        ];
+        assert!(!observe("wan0", &results, |_| true).link_healthy);
+    }
+
+    #[test]
+    fn without_ipv6_the_link_is_judged_from_the_ipv4_gateway() {
+        let results = [probe("wan0", "203.0.113.1", false)];
+        let seen = observe("wan0", &results, |gateway| {
+            gateway == Ipv4Addr::new(203, 0, 113, 1)
+        });
+        assert_eq!(seen.v4, V4Probe::Silent);
+        assert!(seen.link_healthy);
+        assert!(!observe("wan0", &results, |_| false).link_healthy);
+    }
+
+    #[test]
+    fn other_interfaces_and_missing_routes_are_not_counted() {
+        let results = [
+            probe("wan1", "203.0.113.1", false),
+            probe("wan0", "fe80::1", true),
+        ];
+        let seen = observe("wan0", &results, |_| false);
+        assert_eq!(seen.v4, V4Probe::NoRoute);
+        let answered = [probe("wan0", "203.0.113.1", true)];
+        assert_eq!(observe("wan0", &answered, |_| true).v4, V4Probe::Answered);
     }
 
     #[test]

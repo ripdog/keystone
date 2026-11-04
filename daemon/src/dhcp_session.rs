@@ -212,6 +212,11 @@ pub fn release_lease(name: &str, lease: &LeaseInfo) -> Result<()> {
     Ok(())
 }
 
+/// Whether a reset or rename currently has a DHCP link down or about to be.
+pub fn reset_in_progress() -> bool {
+    RESET_LOCK.try_lock().is_err()
+}
+
 /// Claim the right to take a DHCP link down; held for the whole operation.
 pub fn try_lock_reset() -> Result<tokio::sync::MutexGuard<'static, ()>> {
     RESET_LOCK

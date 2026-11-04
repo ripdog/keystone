@@ -4,6 +4,9 @@ All notable changes to Keystone are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+- Automatic DHCP session reset for ISPs that stop routing IPv4 after a reboot or reconfigure (off by default; "Reset the DHCP session automatically" under a WAN's DHCPv4 options). When the IPv4 gateway is silent for 3 probes in a row while the IPv6 gateway answers (or, on a WAN without IPv6, the carrier is up and the gateway's ARP entry resolves), Keystone releases the lease and bounces the link, once. It tries again only after IPv4 has been answering for a minute.
+
 ### Changed
 - The Networkd Preview page is now Config Preview. It shows every file the saved configuration would deploy, for networkd, the firewall, DNS and DHCP, the web server, DNS filtering, Wi-Fi, UPnP and traffic shaping, grouped by component. `GET /networkd-preview` is replaced by `GET /config-preview`.
 - The separate Preview tabs under Firewall, DNS & DHCP and Web Server are removed; Config Preview replaces them. The daemon endpoints remain.

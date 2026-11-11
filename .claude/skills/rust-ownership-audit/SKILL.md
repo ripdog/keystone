@@ -148,7 +148,11 @@ Use this skill two ways:
    largest files (rule 1).
 4. **Classify every hit** as *appeasement* or *legitimate* using the rules'
    "Legitimate" cases. Don't fix lint output mechanically — a lint hit is a
-   lead, not a verdict, and lint `--fix` must not be used for this.
+   lead, not a verdict. `--fix` is acceptable only for a single lint
+   (`-A clippy::all -W clippy::<lint>`) after every one of its hits has been
+   classified as appeasement, and the resulting diff must be reviewed by
+   hand. It leaves pointless `let x_clone = x;` aliases and `field: field`
+   behind; remove those too.
 5. **Fix in small commits, one smell per commit**, following AGENTS.md. Lock
    behaviour first: make sure tests cover the code being restructured, and add
    focused ones if they don't. Prefer changing who owns the data over adding
@@ -161,6 +165,14 @@ Use this skill two ways:
 - **Leptos (`web-ui/`):** cloning values into `move` closures and cloning
   signals/resources for each view is idiomatic. Apply rule 2 only to large
   data cloned per render or per event, not to closure captures.
+  `redundant_clone` hits in `view!` code are usually genuine last-use clones
+  (`{item.clone()}`, `title=x.clone()`); the compiler catches any that
+  aren't.
+- **Leptos signal reads:** `config.get().field.clone()` clones the whole
+  value and then the field. In a reactive closure use
+  `config.with(|c| c.field.clone())`; to seed form state in a component body,
+  read once with `let current = config.get_untracked();` and move fields out.
+  Reads like `error.get().is_some()` on small values aren't worth changing.
 - **Tests:** clones, `unwrap()` and `collect()` in `#[cfg(test)]` code are out
   of scope unless they make a test wrong.
 - **Daemon:** async with Tokio — rule 5's `.await` checks matter most here.

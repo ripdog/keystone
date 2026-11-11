@@ -307,7 +307,6 @@ fn connection_from(
     let destination = original.destination?;
     let family = original
         .family
-        .clone()
         .unwrap_or_else(|| match source.parse::<IpAddr>() {
             Ok(IpAddr::V6(_)) => "ipv6".to_string(),
             _ => "ipv4".to_string(),
@@ -315,8 +314,8 @@ fn connection_from(
 
     // A reply missing from the output is taken as the mirror of the original.
     let has_reply = reply.source.is_some();
-    let reply_source = reply.source.clone().unwrap_or_else(|| destination.clone());
-    let reply_destination = reply.destination.clone().unwrap_or_else(|| source.clone());
+    let reply_source = reply.source.unwrap_or_else(|| destination.clone());
+    let reply_destination = reply.destination.unwrap_or_else(|| source.clone());
     let reply_source_port = if has_reply {
         reply.source_port
     } else {

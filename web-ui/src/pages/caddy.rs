@@ -152,14 +152,15 @@ fn SettingsTab(
     let config_changed = use_config_changed();
     let saving = RwSignal::new(false);
 
-    // Local form state
-    let enabled = RwSignal::new(config.get().enabled);
-    let server_address = RwSignal::new(config.get().server_address.clone());
-    let bind_interface = RwSignal::new(config.get().bind_interface.clone());
-    let https_mode = RwSignal::new(config.get().https_mode);
-    let custom_tls_config = RwSignal::new(config.get().custom_tls_config.clone());
-    let https_port = RwSignal::new(config.get().https_port.to_string());
-    let http_port = RwSignal::new(config.get().http_port.to_string());
+    // Local form state, seeded once from the loaded configuration
+    let current = config.get_untracked();
+    let enabled = RwSignal::new(current.enabled);
+    let server_address = RwSignal::new(current.server_address);
+    let bind_interface = RwSignal::new(current.bind_interface);
+    let https_mode = RwSignal::new(current.https_mode);
+    let custom_tls_config = RwSignal::new(current.custom_tls_config);
+    let https_port = RwSignal::new(current.https_port.to_string());
+    let http_port = RwSignal::new(current.http_port.to_string());
 
     let save_config = move |ev: web_sys::SubmitEvent| {
         ev.prevent_default();
@@ -174,8 +175,8 @@ fn SettingsTab(
             custom_tls_config: custom_tls_config.get(),
             https_port: https_port.get().parse().unwrap_or(443),
             http_port: http_port.get().parse().unwrap_or(80),
-            last_validation_status: config.get().last_validation_status.clone(),
-            last_validation_time: config.get().last_validation_time,
+            last_validation_status: config.with(|c| c.last_validation_status.clone()),
+            last_validation_time: config.with(|c| c.last_validation_time),
         };
 
         let token_val = token.get();
@@ -451,7 +452,7 @@ fn StatusTab(
                     <div class="mb-4 p-3 bg-gray-800 rounded">
                         <div class="text-gray-400 text-sm mb-1">"Last Validation"</div>
                         <div class="text-white">
-                            {move || config.get().last_validation_status.clone().unwrap_or_default()}
+                            {move || config.with(|c| c.last_validation_status.clone().unwrap_or_default())}
                         </div>
                         <Show when=move || config.get().last_validation_time.is_some()>
                             <div class="text-gray-500 text-sm mt-1">

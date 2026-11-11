@@ -280,7 +280,7 @@ pub fn InterfacesPage(
                 <div class="bg-gray-800 rounded-lg shadow-lg overflow-hidden">
                     <div class="space-y-1 p-4">
                         <For
-                            each=move || state.get().interfaces.clone()
+                            each=move || state.with(|s| s.interfaces.clone())
                             key=|iface| iface.name.clone()
                             children=move |iface| {
                                 let name = iface.name.clone();

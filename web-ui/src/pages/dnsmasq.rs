@@ -339,7 +339,7 @@ fn OverviewTab(
                     </div>
                     <div>
                         <span class="text-gray-400">"Local Domain: "</span>
-                        <span class="text-white">{move || config.get().local_domain.clone().unwrap_or_else(|| "-".to_string())}</span>
+                        <span class="text-white">{move || config.with(|c| c.local_domain.clone().unwrap_or_else(|| "-".to_string()))}</span>
                     </div>
                     <div>
                         <span class="text-gray-400">"DNSSEC: "</span>
@@ -392,24 +392,26 @@ fn DnsSettingsTab(
     let config_changed = use_config_changed();
     let saving = RwSignal::new(false);
 
-    // Local form state
-    let enabled = RwSignal::new(config.get().enabled);
-    let dns_port = RwSignal::new(config.get().dns_port.to_string());
-    let cache_size = RwSignal::new(config.get().cache_size.to_string());
-    let dnssec_enabled = RwSignal::new(config.get().dnssec_enabled);
-    let domain_needed = RwSignal::new(config.get().domain_needed);
-    let bogus_priv = RwSignal::new(config.get().bogus_priv);
-    let local_domain = RwSignal::new(config.get().local_domain.clone().unwrap_or_default());
-    let expand_hosts = RwSignal::new(config.get().expand_hosts);
-    let upstream_mode = RwSignal::new(config.get().upstream_mode);
-    let log_queries = RwSignal::new(config.get().log_queries);
-    let log_dhcp = RwSignal::new(config.get().log_dhcp);
+    // Local form state, seeded once from the loaded configuration
+    let current = config.get_untracked();
+    let enabled = RwSignal::new(current.enabled);
+    let dns_port = RwSignal::new(current.dns_port.to_string());
+    let cache_size = RwSignal::new(current.cache_size.to_string());
+    let dnssec_enabled = RwSignal::new(current.dnssec_enabled);
+    let domain_needed = RwSignal::new(current.domain_needed);
+    let bogus_priv = RwSignal::new(current.bogus_priv);
+    let local_domain = RwSignal::new(current.local_domain.unwrap_or_default());
+    let expand_hosts = RwSignal::new(current.expand_hosts);
+    let upstream_mode = RwSignal::new(current.upstream_mode);
+    let log_queries = RwSignal::new(current.log_queries);
+    let log_dhcp = RwSignal::new(current.log_dhcp);
 
     let save_config = move |ev: web_sys::SubmitEvent| {
         ev.prevent_default();
         saving.set(true);
         error_msg.set(None);
 
+        let current = config.get();
         let new_config = DnsmasqConfig {
             enabled: enabled.get(),
             dns_port: dns_port.get().parse().unwrap_or(53),
@@ -424,11 +426,11 @@ fn DnsSettingsTab(
             },
             expand_hosts: expand_hosts.get(),
             upstream_mode: upstream_mode.get(),
-            upstream_servers: config.get().upstream_servers.clone(),
-            listen_interfaces: config.get().listen_interfaces.clone(),
-            except_interfaces: config.get().except_interfaces.clone(),
-            no_dhcp_interfaces: config.get().no_dhcp_interfaces.clone(),
-            bind_dynamic: config.get().bind_dynamic,
+            upstream_servers: current.upstream_servers,
+            listen_interfaces: current.listen_interfaces,
+            except_interfaces: current.except_interfaces,
+            no_dhcp_interfaces: current.no_dhcp_interfaces,
+            bind_dynamic: current.bind_dynamic,
             log_queries: log_queries.get(),
             log_dhcp: log_dhcp.get(),
         };

@@ -22,12 +22,12 @@ pub struct AuthManager {
 
 impl AuthManager {
     /// Create a new AuthManager with a key from database
-    pub fn new(key_bytes: Vec<u8>) -> Self {
+    pub fn new(key_bytes: &[u8]) -> Self {
         info!("Initialized AuthManager with persistent signing key");
 
         Self {
-            signing_key: EncodingKey::from_secret(&key_bytes),
-            decoding_key: DecodingKey::from_secret(&key_bytes),
+            signing_key: EncodingKey::from_secret(key_bytes),
+            decoding_key: DecodingKey::from_secret(key_bytes),
         }
     }
 
@@ -116,7 +116,7 @@ mod tests {
 
         // Create a dummy key for testing
         let key_bytes = vec![0u8; 32];
-        let auth = AuthManager::new(key_bytes);
+        let auth = AuthManager::new(&key_bytes);
 
         let token = auth.verify_and_login("testuser", 1, 0, password, &hash);
         assert!(token.is_ok());
@@ -128,7 +128,7 @@ mod tests {
         let hash = AuthManager::hash_password(password).unwrap();
 
         let key_bytes = vec![0u8; 32];
-        let auth = AuthManager::new(key_bytes);
+        let auth = AuthManager::new(&key_bytes);
 
         let token = auth.verify_and_login("testuser", 1, 0, "wrong_password", &hash);
         assert!(token.is_err());
@@ -140,7 +140,7 @@ mod tests {
         let hash = AuthManager::hash_password(password).unwrap();
 
         let key_bytes = vec![0u8; 32];
-        let auth = AuthManager::new(key_bytes);
+        let auth = AuthManager::new(&key_bytes);
 
         let token = auth
             .verify_and_login("testuser", 1, 0, password, &hash)
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn test_verify_invalid_token() {
         let key_bytes = vec![0u8; 32];
-        let auth = AuthManager::new(key_bytes);
+        let auth = AuthManager::new(&key_bytes);
 
         assert!(!auth.verify("invalid.token.here"));
     }

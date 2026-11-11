@@ -139,7 +139,7 @@ async fn main() -> anyhow::Result<()> {
     let jwt_key = db.get_or_create_jwt_key().await?;
 
     // Initialize authentication manager with persistent key
-    let auth_manager = Arc::new(AuthManager::new(jwt_key));
+    let auth_manager = Arc::new(AuthManager::new(&jwt_key));
     info!("Authentication system initialized");
 
     let config = Config::load().unwrap_or_else(|err| {
@@ -2029,7 +2029,7 @@ mod tests {
             networkd,
         ));
         let state = Arc::new(AppState::new(
-            Arc::new(AuthManager::new(vec![7; 32])),
+            Arc::new(AuthManager::new(&[7; 32])),
             db.clone(),
             manager.clone(),
         ));

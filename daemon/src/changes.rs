@@ -69,7 +69,7 @@ async fn generate(component: Component, db: &Database) -> Result<Generated> {
             .collect(),
         Component::Firewall => BTreeMap::from([(
             FIREWALL_RULESET_LABEL.to_string(),
-            without_generation_time(crate::firewall::generate_preview(db).await?),
+            without_generation_time(&crate::firewall::generate_preview(db).await?),
         )]),
         // The planned tc/ip commands. Nothing is generated while shaping is off.
         Component::Sqm => {
@@ -139,7 +139,7 @@ async fn generate(component: Component, db: &Database) -> Result<Generated> {
 /// The ruleset preview begins with the time it was generated. Two sides
 /// generated a second apart would then always differ, so that header line is
 /// dropped before comparing.
-fn without_generation_time(ruleset: String) -> String {
+fn without_generation_time(ruleset: &str) -> String {
     ruleset
         .split_inclusive('\n')
         .filter(|line| !line.starts_with("# Generated:"))
@@ -769,15 +769,15 @@ mod tests {
             )
         };
         assert_eq!(
-            without_generation_time(at("100")),
-            without_generation_time(at("101"))
+            without_generation_time(&at("100")),
+            without_generation_time(&at("101"))
         );
         let edited = at("101").replace("table inet keystone", "table inet other");
         assert_ne!(
-            without_generation_time(at("100")),
-            without_generation_time(edited)
+            without_generation_time(&at("100")),
+            without_generation_time(&edited)
         );
-        assert!(without_generation_time(at("100")).ends_with("}\n"));
+        assert!(without_generation_time(&at("100")).ends_with("}\n"));
     }
 
     #[test]
@@ -1363,7 +1363,7 @@ mod tests {
 
     fn app(db: &Database, firewall: Arc<FirewallApplyManager>) -> Router {
         let state = Arc::new(AppState::new(
-            Arc::new(AuthManager::new(vec![7; 32])),
+            Arc::new(AuthManager::new(&[7; 32])),
             db.clone(),
             firewall.clone(),
         ));

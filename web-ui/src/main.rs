@@ -135,14 +135,14 @@ fn unbind_unwanted(
     listeners: &mut HashMap<SocketAddr, JoinHandle<()>>,
     desired: &HashSet<SocketAddr>,
 ) {
-    for address in listeners.keys().copied().collect::<Vec<_>>() {
-        if !desired.contains(&address)
-            && let Some(handle) = listeners.remove(&address)
-        {
+    listeners.retain(|address, handle| {
+        let wanted = desired.contains(address);
+        if !wanted {
             handle.abort();
             info!("Unbound listener {address}");
         }
-    }
+        wanted
+    });
 }
 
 /// Pass each connection on `listener` to `target` until either side closes. It
@@ -311,6 +311,24 @@ async fn proxy_to_daemon(req: Request) -> Result<Response, StatusCode> {
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unbind_unwanted_aborts_only_listeners_no_longer_desired() {
+        let kept: SocketAddr = "192.168.1.1:80".parse().unwrap();
+        let dropped: SocketAddr = "192.168.2.1:80".parse().unwrap();
+        let mut listeners = HashMap::from([
+            (kept, tokio::spawn(std::future::pending::<()>())),
+            (dropped, tokio::spawn(std::future::pending::<()>())),
+        ]);
+        let dropped_handle = listeners[&dropped].abort_handle();
+
+        unbind_unwanted(&mut listeners, &HashSet::from([kept]));
+
+        assert_eq!(listeners.keys().copied().collect::<Vec<_>>(), [kept]);
+        assert!(!listeners[&kept].is_finished());
+        tokio::task::yield_now().await;
+        assert!(dropped_handle.is_finished());
+    }
 
     #[tokio::test]
     async fn deep_links_serve_spa_without_breaking_assets_or_health() {

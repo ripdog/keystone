@@ -66,7 +66,7 @@ pub async fn list_units(keystone_only: bool) -> Result<Vec<SystemdUnit>> {
             |(name, description, load_state, active_state, sub_state, _, _, _, _, _)| {
                 let enabled = enabled_map.get(&name).copied().unwrap_or(false);
                 SystemdUnit {
-                    name: name.clone(),
+                    name,
                     description,
                     load_state: parse_load_state(&load_state),
                     active_state: parse_active_state(&active_state),

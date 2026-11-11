@@ -783,8 +783,8 @@ async fn reconcile(pool: &SqlitePool, last_attempt: &mut Option<String>) -> Resu
         if *last_attempt == current {
             return Ok(());
         }
-        *last_attempt = current.clone();
         info!("Caddy LAN address changed to {current:?}; re-applying Caddy configuration");
+        *last_attempt = current;
         apply_caddy_config(pool).await?;
     }
     Ok(())

@@ -856,17 +856,15 @@ fn ApplyResultPanel(result: ApplyAllResponse) -> impl IntoView {
     } else {
         "border-red-700 bg-red-900/30 text-red-100"
     };
-    let rows: Vec<(Component, ComponentResult)> = apply_outcome_rows(&result.components)
+    let rows = apply_outcome_rows(&result.components)
         .into_iter()
-        .filter(|(_, outcome)| outcome.success || !outcome.message.is_empty())
-        .collect();
+        .filter(|(_, outcome)| outcome.success || !outcome.message.is_empty());
     let confirmation = result.firewall_pending_confirmation;
     view! {
         <div class=format!("rounded-lg border px-4 py-3 text-sm space-y-2 {tone}")>
             <p class="font-medium break-words">{result.message}</p>
             <ul class="space-y-1">
                 {rows
-                    .into_iter()
                     .map(|(component, outcome)| {
                         let label = apply_outcome_label(&outcome);
                         let detail = outcome.message;
@@ -959,10 +957,9 @@ fn ComponentSection(
 /// One generated file with its unified diff.
 #[component]
 pub fn FileDiffView(file: FileDiff) -> impl IntoView {
-    let lines: Vec<(DiffLineKind, String)> = classify_diff(&file.unified_diff)
+    let lines = classify_diff(&file.unified_diff)
         .into_iter()
-        .map(|(kind, text)| (kind, text.to_string()))
-        .collect();
+        .map(|(kind, text)| (kind, text.to_string()));
     view! {
         <div class="min-w-0 overflow-hidden rounded-lg border border-slate-700/70">
             <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-800/60 px-3 py-2">
@@ -971,7 +968,6 @@ pub fn FileDiffView(file: FileDiff) -> impl IntoView {
             </div>
             <pre class="max-h-96 overflow-auto bg-slate-950/70 p-3 font-mono text-xs leading-5">
                 {lines
-                    .into_iter()
                     .map(|(kind, text)| view! { <span class=diff_line_class(kind)>{text}</span> })
                     .collect_view()}
             </pre>

@@ -27,9 +27,9 @@ pub fn LoginPage(on_login: WriteSignal<Option<String>>) -> impl IntoView {
             match api::login(&username_value, &password_value).await {
                 Ok(response) => {
                     if response.success {
-                        if let Some(token) = &response.token {
-                            set_stored_token(token);
-                            on_login.set(Some(token.to_string()));
+                        if let Some(token) = response.token {
+                            set_stored_token(&token);
+                            on_login.set(Some(token));
                         }
                     } else {
                         set_error_msg.set(Some(response.message));

@@ -221,11 +221,8 @@ pub fn DashboardPage(
                                     .filter(|address| !address.starts_with("fe80:"))
                                     .cloned())
                                     .collect::<Vec<_>>();
-                                let link_local = relevant.iter().flat_map(|iface| iface.ipv6_addresses.iter()
-                                    .filter(|address| address.starts_with("fe80:"))
-                                    .cloned())
-                                    .collect::<Vec<_>>();
-                                let link_local_text = link_local.into_iter()
+                                let link_local_text = relevant.iter().flat_map(|iface| iface.ipv6_addresses.iter()
+                                    .filter(|address| address.starts_with("fe80:")))
                                     .map(|address| format!("{address} (link-local)"))
                                     .collect::<Vec<_>>().join(" · ");
                                 view! {

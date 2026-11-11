@@ -683,8 +683,8 @@ fn direction_view(
 ) -> impl IntoView {
     let shaped = format!("Shaped to {} Mbit/s", format_mbit(direction.bandwidth_kbit));
     let rate_text = rate.map_or_else(|| "measuring...".to_string(), format_rate);
-    let device = direction.device.clone();
-    let tins = direction.tins.clone();
+    let device = direction.device;
+    let tins = direction.tins;
     view! {
         <div class="rounded-lg bg-gray-900/60 ring-1 ring-inset ring-gray-700 p-4 space-y-4">
             <div class="flex flex-wrap justify-between items-baseline gap-2">

@@ -249,10 +249,11 @@ fn connection_row(entry: ConnectionEntry) -> impl IntoView {
         }
         _ => "not accounted".to_string(),
     };
+    let state = state_of(&entry).to_string();
     view! {
         <tr class="text-gray-300">
-            <td class="px-3 py-1.5 font-mono">{entry.protocol.clone()}</td>
-            <td class="px-3 py-1.5">{state_of(&entry).to_string()}</td>
+            <td class="px-3 py-1.5 font-mono">{entry.protocol}</td>
+            <td class="px-3 py-1.5">{state}</td>
             <td class="px-3 py-1.5 font-mono whitespace-nowrap">{original}</td>
             <td class="px-3 py-1.5 font-mono whitespace-nowrap">{reply}</td>
             <td class="px-3 py-1.5">{if entry.nat { "yes" } else { "no" }}</td>

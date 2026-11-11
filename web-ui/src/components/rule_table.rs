@@ -389,7 +389,7 @@ pub fn AddressFieldInput(
                             }
                             names.into_iter().map(|name| {
                                 let selected = name == field.group.get_untracked();
-                                view! { <option value=name.clone() selected=selected>{name.clone()}</option> }
+                                view! { <option value=name selected=selected>{name.clone()}</option> }
                             }).collect::<Vec<_>>()
                         }}
                     </select>
@@ -488,7 +488,7 @@ pub fn PortFieldInput(
                             }
                             names.into_iter().map(|name| {
                                 let selected = name == field.group.get_untracked();
-                                view! { <option value=name.clone() selected=selected>{name.clone()}</option> }
+                                view! { <option value=name selected=selected>{name.clone()}</option> }
                             }).collect::<Vec<_>>()
                         }}
                     </select>

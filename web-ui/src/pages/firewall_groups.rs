@@ -268,9 +268,9 @@ fn GroupList(
                             let is_open = move || editing.get().is_some_and(|open| open.kind == kind && row_id.is_some() && open.id == row_id);
                             view! {
                                 <tr class=move || if is_open() { "border-b border-gray-700 bg-gray-700/40" } else { "border-b border-gray-700 hover:bg-gray-700/30" }>
-                                    <td class="py-2 px-2 text-gray-200 font-mono">{row.name.clone()}</td>
+                                    <td class="py-2 px-2 text-gray-200 font-mono">{row.name}</td>
                                     <td class="py-2 px-2 text-gray-400">{description}</td>
-                                    <td class="py-2 px-2 text-gray-300" title=summary.clone()>
+                                    <td class="py-2 px-2 text-gray-300" title=summary>
                                         {format!("{count} {}", if count == 1 { "entry" } else { "entries" })}
                                     </td>
                                     <td class="py-2 px-2 text-right whitespace-nowrap">
@@ -303,7 +303,7 @@ fn GroupEditor(
     let id = open.id;
     let name = RwSignal::new(open.name.clone());
     let description = RwSignal::new(open.description.clone());
-    let entries = RwSignal::new(open.entries.clone());
+    let entries = RwSignal::new(open.entries);
     let saving = RwSignal::new(false);
 
     let problems = move || entry_problems(kind, &entries.get());
@@ -319,7 +319,6 @@ fn GroupEditor(
     let can_save =
         move || !saving.get() && name_error().is_none() && problems().is_empty() && count() > 0;
 
-    let on_saved = on_saved.clone();
     let save = move |_| {
         if !can_save() {
             return;
@@ -371,7 +370,6 @@ fn GroupEditor(
         });
     };
 
-    let on_cancel = on_cancel.clone();
     view! {
         <div class="bg-gray-700 p-4 rounded-lg space-y-4">
             <h3 class="text-lg font-medium text-gray-200">

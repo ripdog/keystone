@@ -423,7 +423,7 @@ fn client_cells(client: Client, ctx: PageContext) -> impl IntoView {
             <span class=format!("mt-1.5 w-2.5 h-2.5 rounded-full shrink-0 {dot}") title=status></span>
             <div class="min-w-0">
                 <div class={if known { "font-medium text-gray-100 break-words" } else { "italic text-gray-400" }}>{name}</div>
-                {client.vendor.clone().map(|vendor| view! {
+                {client.vendor.map(|vendor| view! {
                     <div class="text-xs text-gray-500 break-words">{vendor}</div>
                 })}
                 <div class="flex flex-wrap gap-1.5 mt-1.5">

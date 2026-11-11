@@ -83,7 +83,7 @@ pub fn VlansPage(
         set_modal_parent.set(vlan.parent_interface.clone());
         set_modal_vlan_id.set(vlan.vlan_id.to_string());
         set_modal_protocol.set(vlan.protocol);
-        set_modal_description.set(vlan.description.clone().unwrap_or_default());
+        set_modal_description.set(vlan.description.unwrap_or_default());
         set_modal_error.set(None);
         set_show_modal.set(true);
     };
@@ -268,7 +268,7 @@ pub fn VlansPage(
                                     let vlan_id = vlan.vlan_id;
                                     let parent = vlan.parent_interface.clone();
                                     let protocol = format!("{}", vlan.protocol);
-                                    let description = vlan.description.clone().unwrap_or_else(|| "-".to_string());
+                                    let description = vlan.description.unwrap_or_else(|| "-".to_string());
                                     view! {
                                         <tr class="hover:bg-gray-700/30">
                                             <td class="px-4 py-3 text-white font-medium">{name}</td>
@@ -343,7 +343,7 @@ pub fn VlansPage(
                                                     let name = iface.name.clone();
                                                     let label = format!("{} ({})", iface.name, iface.role);
                                                     view! {
-                                                        <option value=name.clone()>{label}</option>
+                                                        <option value=name>{label}</option>
                                                     }
                                                 }
                                             />

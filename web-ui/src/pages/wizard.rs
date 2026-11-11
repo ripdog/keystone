@@ -134,7 +134,7 @@ pub fn WizardPage(
                                 WizardStep::SystemChecksCompleted => view! {
                                     <SystemChecksStep
                                         auth_token=auth_token
-                                        system_status=state.system_status.clone()
+                                        system_status=state.system_status
                                         on_advance=Callback::new(move |_| fetch_state())
                                         on_unauthorized=on_unauthorized
                                     />
@@ -703,7 +703,7 @@ fn CheckCategorySection(title: &'static str, checks: Vec<SystemCheck>) -> impl I
                                 <span class=format!("text-lg {}", icon.1)>{icon.0}</span>
                                 <div class="flex-1">
                                     <div class="text-gray-200">{check.name.clone()}</div>
-                                    <div class="text-gray-400 text-sm">{check.message.clone()}</div>
+                                    <div class="text-gray-400 text-sm">{check.message}</div>
                                     {fix_advice.map(|advice| view! {
                                         <code class="text-blue-300 text-xs mt-1 block">{advice}</code>
                                     })}
@@ -948,15 +948,14 @@ fn InterfacesStep(
                         children=move |(iface, (name, role, _use_dhcp, static_ip))| {
                             let name1 = name.clone();
                             let name6 = name.clone();
-                            let address = iface.address.clone().unwrap_or_else(|| "No IP".to_string());
+                            let address = iface.address.unwrap_or_else(|| "No IP".to_string());
                             let current_role = role;
-                            let current_ip = static_ip.clone();
 
                             view! {
                                 <div class="bg-gray-700 rounded-lg p-4">
                                     <div class="flex items-center justify-between mb-3">
                                         <div>
-                                            <div class="font-medium text-white">{name.clone()}</div>
+                                            <div class="font-medium text-white">{name}</div>
                                             <div class="text-sm text-gray-400">{address}</div>
                                         </div>
                                         <select
@@ -993,7 +992,7 @@ fn InterfacesStep(
                                     <Show when=move || current_role == Some(InterfaceRole::LAN)>
                                         {
                                             let name6_inner = name6.clone();
-                                            let current_ip_inner = current_ip.clone();
+                                            let current_ip_inner = static_ip.clone();
                                             view! {
                                                 <div class="border-t border-gray-600 pt-3 mt-3">
                                                     <label class="block text-gray-300 text-sm mb-1">"Static IP (CIDR)"</label>

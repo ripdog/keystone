@@ -320,7 +320,7 @@ pub fn InterfacesPage(
                                                 }
                                             />
                                             <div>
-                                                <div class="font-medium text-white">{name4.clone()}</div>
+                                                <div class="font-medium text-white">{name4}</div>
                                                 <div class="text-sm text-gray-400">{address}</div>
                                                 <RenameControl
                                                     name=iface.name.clone()

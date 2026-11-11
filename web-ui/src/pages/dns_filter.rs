@@ -807,7 +807,7 @@ fn ClientsTab(
                         client
                             .ipv4
                             .into_iter()
-                            .map(move |ip| view! { <option value=ip.clone()>{label.clone()}</option> })
+                            .map(move |ip| view! { <option value=ip>{label.clone()}</option> })
                             .collect::<Vec<_>>()
                     })
                     .collect_view()

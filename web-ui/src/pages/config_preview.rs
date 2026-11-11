@@ -150,7 +150,7 @@ fn ComponentSection(preview: ComponentPreview) -> impl IntoView {
                             </div>
                             <div class="p-4">
                                 <pre class="bg-gray-900 p-4 rounded overflow-x-auto text-sm font-mono text-gray-300 whitespace-pre">
-                                    {file.content.clone()}
+                                    {file.content}
                                 </pre>
                             </div>
                         </div>

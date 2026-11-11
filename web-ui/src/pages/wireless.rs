@@ -296,7 +296,7 @@ pub fn WirelessPage(
                                                 Some(driver) => format!("{} — {driver}{note}", iface.name),
                                                 None => format!("{}{note}", iface.name),
                                             };
-                                            let value = iface.name.clone();
+                                            let value = iface.name;
                                             view! { <option value=value>{label}</option> }
                                         })
                                         .collect_view()

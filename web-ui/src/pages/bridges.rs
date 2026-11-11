@@ -88,7 +88,7 @@ pub fn BridgesPage(
         set_modal_members.set(bridge.members.clone());
         set_modal_stp.set(bridge.stp);
         set_modal_stp_forward_delay.set(bridge.stp_forward_delay.to_string());
-        set_modal_description.set(bridge.description.clone().unwrap_or_default());
+        set_modal_description.set(bridge.description.unwrap_or_default());
         set_modal_error.set(None);
         set_show_modal.set(true);
     };
@@ -405,7 +405,7 @@ pub fn BridgesPage(
                                     } else {
                                         "Disabled".to_string()
                                     };
-                                    let description = bridge.description.clone().unwrap_or_else(|| "-".to_string());
+                                    let description = bridge.description.unwrap_or_else(|| "-".to_string());
                                     view! {
                                         <tr class="hover:bg-gray-700/30">
                                             <td class="px-4 py-3 text-white font-medium">{name}</td>

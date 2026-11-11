@@ -286,7 +286,7 @@ fn render_row(entry: FirewallLogEntry, action: String) -> impl IntoView {
             <td class="px-3 py-1.5 font-mono">{entry.in_interface.clone().unwrap_or_default()}</td>
             <td class="px-3 py-1.5 font-mono">{entry.out_interface.clone().unwrap_or_default()}</td>
             <td class="px-3 py-1.5 font-mono whitespace-nowrap">{source_destination}</td>
-            <td class="px-3 py-1.5">{entry.protocol.clone().unwrap_or_default()}</td>
+            <td class="px-3 py-1.5">{entry.protocol.unwrap_or_default()}</td>
             <td class="px-3 py-1.5 font-mono whitespace-nowrap">{ports_text}</td>
         </tr>
     }

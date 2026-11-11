@@ -502,14 +502,13 @@ fn InputRuleEditor(
     let rule_id = rule.id;
 
     let on_save = std::rc::Rc::new(on_save);
-    let on_save_clone = on_save.clone();
 
     let save = move |_| {
         saving.set(true);
         error_message.set(String::new());
 
         let token = token.clone();
-        let on_save = on_save_clone.clone();
+        let on_save = on_save.clone();
 
         let (source_ip, source_group) = source.values();
         let (port_start, port_end, dest_port_group) = if ports_allowed() {
@@ -1099,14 +1098,13 @@ fn ForwardRuleEditor(
     let rule_id = rule.id;
 
     let on_save = std::rc::Rc::new(on_save);
-    let on_save_clone = on_save.clone();
 
     let save = move |_| {
         saving.set(true);
         error_message.set(String::new());
 
         let token = token.clone();
-        let on_save = on_save_clone.clone();
+        let on_save = on_save.clone();
 
         let (source_ip, source_group) = source.values();
         // A suffix replaces the destination address or group.

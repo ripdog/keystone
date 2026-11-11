@@ -66,7 +66,7 @@ pub fn SettingsPage(
     let open_edit_user_modal = move |user: UserInfo| {
         set_editing_user.set(Some(user.clone()));
         set_modal_username.set(user.username.clone());
-        set_modal_email.set(user.email.clone().unwrap_or_default());
+        set_modal_email.set(user.email.unwrap_or_default());
         set_modal_password.set(String::new());
         set_error_msg.set(None);
         set_show_user_modal.set(true);
@@ -102,7 +102,7 @@ pub fn SettingsPage(
 
         let request = SaveUserRequest {
             id: user_id,
-            username: username.clone(),
+            username,
             email: if email.is_empty() { None } else { Some(email) },
             password: if password.is_empty() {
                 None
@@ -210,7 +210,7 @@ pub fn SettingsPage(
                             let user_for_edit = user.clone();
                             let user_id_for_delete = user.id;
                             let username = user.username.clone();
-                            let email = user.email.clone();
+                            let email = user.email;
                             view! {
                                 <div class="flex items-center justify-between p-4 bg-gray-700 rounded">
                                     <div>

@@ -127,7 +127,7 @@ pub fn SystemInfoCard(
                                     <span class="text-gray-200 font-medium truncate">{i.hostname.clone()}</span>
                                     <span class="whitespace-nowrap">"up " {format_uptime(i.uptime_secs)}</span>
                                 </div>
-                                {i.cpu_model.clone().map(|m| view! { <div class="truncate" title=m.clone()>{m.clone()}</div> })}
+                                {i.cpu_model.clone().map(|m| view! { <div class="truncate" title=m>{m.clone()}</div> })}
                                 <div class="truncate">"Linux " {i.kernel.clone()}</div>
                             </div>
                             <Meter label="CPU".to_owned() detail=cpu_detail percent=cpu.unwrap_or(0.0) />
@@ -285,7 +285,7 @@ pub fn ServicesCard(
                         let running = state == SystemdActiveState::Active;
                         let protected = NO_STOP_UNITS.contains(&name.as_str());
                         let href = format!("/services/{}", urlencoding::encode(&name));
-                        let (n_restart, n_toggle) = (name.clone(), name.clone());
+                        let (n_restart, n_toggle) = (name.clone(), name);
                         let toggle_action = if running { ServiceAction::Stop } else { ServiceAction::Start };
                         view! {
                             <li class="flex items-center justify-between gap-3 py-1.5 border-b border-gray-700/70">
@@ -294,7 +294,7 @@ pub fn ServicesCard(
                                         class=format!("w-2 h-2 rounded-full shrink-0 {}", state_dot_class(state))
                                         title=format!("{} ({})", state, unit.sub_state)
                                     ></span>
-                                    <A href=href attr:class="text-sm text-gray-200 hover:text-blue-300 truncate" attr:title=unit.description.clone()>
+                                    <A href=href attr:class="text-sm text-gray-200 hover:text-blue-300 truncate" attr:title=unit.description>
                                         {short}
                                     </A>
                                 </div>

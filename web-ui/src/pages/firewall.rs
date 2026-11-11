@@ -369,14 +369,13 @@ fn ZoneEditor(
     });
 
     let on_save = std::rc::Rc::new(on_save);
-    let on_save_clone = on_save.clone();
 
     let save_zone = move |_| {
         saving.set(true);
         error_message.set(String::new());
 
         let token = token.clone();
-        let on_save = on_save_clone.clone();
+        let on_save = on_save.clone();
 
         let new_zone = FirewallZone {
             id: zone_id,
@@ -609,7 +608,6 @@ fn ZoneForwardsTab(
                     zone_forwards.get().map(|result| match result {
                         Ok(policies) => {
                             let is_empty = policies.is_empty();
-                            let policies_for_loop = policies.clone();
                             view! {
                                 <div class="overflow-x-auto">
                                     <table class="w-full text-sm">
@@ -624,7 +622,7 @@ fn ZoneForwardsTab(
                                         </thead>
                                         <tbody>
                                             <For
-                                                each=move || policies_for_loop.clone()
+                                                each=move || policies.clone()
                                                 key=|p| (p.id, p.source_zone.clone(), p.dest_zone.clone())
                                                 children=move |policy| {
                                                     let policy_for_edit = policy.clone();
@@ -724,14 +722,13 @@ fn ZoneForwardEditor(
     let policy_id = policy.id;
 
     let on_save = std::rc::Rc::new(on_save);
-    let on_save_clone = on_save.clone();
 
     let save = move |_| {
         saving.set(true);
         error_message.set(String::new());
 
         let token = token.clone();
-        let on_save = on_save_clone.clone();
+        let on_save = on_save.clone();
 
         let new_policy = ZoneForwardPolicy {
             id: policy_id,
@@ -1042,7 +1039,7 @@ fn SettingsTab(token: Signal<String>, on_unauthorized: Callback<()>) -> impl Int
                                                         .map(|name| {
                                                             let selected = name == dns_exempt_group.get();
                                                             view! {
-                                                                <option value=name.clone() selected=selected>{name.clone()}</option>
+                                                                <option value=name selected=selected>{name.clone()}</option>
                                                             }
                                                         })
                                                         .collect_view()

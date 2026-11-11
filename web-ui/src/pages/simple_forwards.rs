@@ -330,7 +330,7 @@ pub(super) fn SimpleForwardsTab(
                                                     d.hostname.as_deref().unwrap_or("Unknown"),
                                                     d.mac, if d.ipv4.is_empty() { "—".into() } else { d.ipv4.join(", ") },
                                                     if d.ipv6.is_empty() { "—".into() } else { d.ipv6.join(", ") });
-                                                view! { <option value=d.mac.clone()>{label}</option> }
+                                                view! { <option value=d.mac>{label}</option> }
                                             } />
                                         }.into_any(),
                                         Err(e) => view! { <option disabled=true>{format!("Neighbour scan failed: {e}")}</option> }.into_any(),

@@ -285,7 +285,7 @@ fn CheckItem(check: SystemCheck) -> impl IntoView {
                     <div class="flex items-center gap-2">
                         <h4 class="font-medium text-white">{check.name.clone()}</h4>
                     </div>
-                    <p class="text-sm text-gray-400 mt-1">{check.message.clone()}</p>
+                    <p class="text-sm text-gray-400 mt-1">{check.message}</p>
                     <Show when=move || has_fix_advice>
                         <div class="mt-2 p-2 bg-gray-800 rounded text-sm">
                             <span class="text-gray-500">"Fix: "</span>

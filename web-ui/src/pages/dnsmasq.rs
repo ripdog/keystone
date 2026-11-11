@@ -170,9 +170,8 @@ pub fn DnsmasqPage(
             }
         });
 
-        let token_clone3 = token_val.clone();
         spawn_local(async move {
-            if let Ok(leases) = api::fetch_active_leases(&token_clone3).await {
+            if let Ok(leases) = api::fetch_active_leases(&token_val).await {
                 active_leases.set(leases);
             }
         });
@@ -833,7 +832,7 @@ fn DhcpRangesTab(
                                         each=move || managed_interfaces.get()
                                         key=|iface| iface.name.clone()
                                         children=move |iface: ManagedInterface| {
-                                            let name = iface.name.clone();
+                                            let name = iface.name;
                                             let name_display = name.clone();
                                             view! { <option value=name>{name_display}</option> }
                                         }
@@ -1235,7 +1234,7 @@ fn ActiveLeasesTab(
             ip_address: lease.ip_address.clone(),
             hostname: lease.hostname.clone(),
             lease_time: None,
-            client_id: lease.client_id.clone(),
+            client_id: lease.client_id,
             set_tags: Vec::new(),
             enabled: true,
         };
@@ -1305,7 +1304,7 @@ fn ActiveLeasesTab(
                                     <tr class="hover:bg-gray-700/30">
                                         <td class="px-4 py-3 text-white font-mono">{lease.mac_address.clone()}</td>
                                         <td class="px-4 py-3 text-gray-300 font-mono">{lease.ip_address.clone()}</td>
-                                        <td class="px-4 py-3 text-gray-300">{lease.hostname.clone().unwrap_or_else(|| "-".to_string())}</td>
+                                        <td class="px-4 py-3 text-gray-300">{lease.hostname.unwrap_or_else(|| "-".to_string())}</td>
                                         <td class="px-4 py-3 text-gray-300">{expires}</td>
                                         <td class="px-4 py-3 text-right">
                                             {move || {

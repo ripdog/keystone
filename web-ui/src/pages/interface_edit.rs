@@ -100,7 +100,6 @@ pub fn InterfaceEditPage(
         set_interface_name.set(name.clone());
 
         if let Some(token) = auth_token.get() {
-            let name = name.clone();
             spawn_local(async move {
                 match api::fetch_interface_config(&token, &name).await {
                     Ok(Some(cfg)) => {

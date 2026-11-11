@@ -414,7 +414,7 @@ pub fn ServiceDetailPage(
                                 </div>
                                 <div class="bg-gray-700 rounded p-4">
                                     <h3 class="text-sm text-gray-400 mb-1">"Sub State"</h3>
-                                    <p class="text-white">{unit.sub_state.clone()}</p>
+                                    <p class="text-white">{unit.sub_state}</p>
                                 </div>
                                 <Show when=move || detail.main_pid.is_some()>
                                     <div class="bg-gray-700 rounded p-4">

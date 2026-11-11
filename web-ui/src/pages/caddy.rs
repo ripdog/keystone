@@ -72,10 +72,9 @@ pub fn CaddyPage(
         }
 
         loading.set(true);
-        let token_clone = token_val.clone();
 
         spawn_local(async move {
-            match api::fetch_caddy_state(&token_clone).await {
+            match api::fetch_caddy_state(&token_val).await {
                 Ok(state) => {
                     config.set(state.config);
                     available_interfaces.set(state.available_interfaces);
@@ -237,8 +236,7 @@ fn SettingsTab(
                             key=|iface| iface.clone()
                             children=move |iface: String| {
                                 let name = iface.clone();
-                                let name_display = iface.clone();
-                                view! { <option value=name>{name_display}</option> }
+                                view! { <option value=name>{iface}</option> }
                             }
                         />
                     </select>

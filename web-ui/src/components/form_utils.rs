@@ -97,7 +97,7 @@ pub fn MultiSearchSelector(
                         let item_for_remove = item.clone();
                         view! {
                             <span class="inline-flex items-center gap-1 px-2 py-1 bg-blue-600 text-white text-sm rounded">
-                                {item.clone()}
+                                {item}
                                 <button
                                     type="button"
                                     class="hover:text-red-300 font-bold"

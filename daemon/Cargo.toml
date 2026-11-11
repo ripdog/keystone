@@ -48,7 +48,6 @@ password-hash = { version = "0.5", features = ["getrandom"] }
 jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 rand.workspace = true
 toml = "1.1"
-libc = "0.2.178"
 # Binds the DHCP release socket to the WAN interface.
 socket2 = { version = "0.6", features = ["all"] }
 

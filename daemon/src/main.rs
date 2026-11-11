@@ -410,25 +410,16 @@ async fn main() -> anyhow::Result<()> {
             fs::Permissions::from_mode(config.daemon.socket_mode & 0o660),
         )?;
 
-        // Set socket group so non-root users can access it
-        use std::ffi::CString;
-        use std::os::unix::fs::MetadataExt;
-
-        let metadata = fs::metadata(&socket_path)?;
-        let uid = metadata.uid();
-
-        // Try to set group from config
+        // Set socket group so non-root users can access it; the owner is
+        // left unchanged.
         match nix::unistd::Group::from_name(&config.daemon.socket_group) {
             Ok(Some(group)) => {
-                let path_cstr = CString::new(socket_path.clone())?;
-                let result = unsafe { libc::chown(path_cstr.as_ptr(), uid, group.gid.as_raw()) };
-                if result != 0 {
-                    warn!(
-                        "Failed to set socket group to {}",
+                match std::os::unix::fs::chown(&socket_path, None, Some(group.gid.as_raw())) {
+                    Ok(()) => info!("Socket group set to {}", config.daemon.socket_group),
+                    Err(error) => warn!(
+                        "Failed to set socket group to {}: {error}",
                         config.daemon.socket_group
-                    );
-                } else {
-                    info!("Socket group set to {}", config.daemon.socket_group);
+                    ),
                 }
             }
             _ => {

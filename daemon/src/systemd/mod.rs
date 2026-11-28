@@ -165,7 +165,6 @@ pub async fn get_unit_detail(unit_name: &str) -> Result<Option<SystemdUnitDetail
     // Create a unit proxy
     let unit_proxy = systemd1::UnitProxy::builder(&connection)
         .path(unit_path.clone())
-        .context("Invalid unit path")?
         .build()
         .await
         .context("Failed to create unit proxy")?;
@@ -191,7 +190,6 @@ pub async fn get_unit_detail(unit_name: &str) -> Result<Option<SystemdUnitDetail
     let (main_pid, memory_bytes, result) = if unit_name.ends_with(".service") {
         let service_proxy = systemd1::ServiceProxy::builder(&connection)
             .path(unit_path)
-            .context("Invalid service path")?
             .build()
             .await
             .ok();

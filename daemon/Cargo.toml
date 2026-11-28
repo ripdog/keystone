@@ -61,8 +61,8 @@ uuid = { version = "1.11", features = ["v4"] }
 similar = "2.7"
 
 # Systemd D-Bus client
-zbus_systemd = { version = "0.26200", features = ["systemd1"] }
-zbus = "5.3"
+zbus_systemd = { version = "0.26201", features = ["systemd1"] }
+zbus = "6"
 
 [[bin]]
 name = "keystone-daemon"

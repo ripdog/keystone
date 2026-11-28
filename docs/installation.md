@@ -6,7 +6,7 @@ Keystone targets **Arch Linux** (x86_64) with systemd. It is packaged as `keysto
 
 ## Requirements
 
-Installed automatically as package dependencies: `nftables`, `conntrack-tools`, `dnsmasq`, `iproute2`, `iputils`, `ldns`, `sqlite`, `hwdata` and `systemd` (which provides `systemd-networkd`).
+Installed automatically as package dependencies: `nftables`, `conntrack-tools`, `dnsmasq`, `iproute2`, `iputils`, `ldns`, `sqlite` (3.54.0 or newer), `hwdata` and `systemd` (which provides `systemd-networkd`).
 
 Optional features, each enabled by installing its package:
 

@@ -1,16 +1,51 @@
 # Changelog
 
-All notable changes to Keystone are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Keystone ships frequent patch releases, so the 0.x history below is grouped by minor version.
+All notable changes to Keystone are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Keystone ships frequent patch releases, so the history before 0.5 is grouped by minor version.
 
 ## [Unreleased]
 
+### Security
+- Login no longer reveals which usernames exist: an unknown username gets the same answer as a wrong password, after the same password-hashing work.
+- Failed logins are throttled per client (an IPv4 address or IPv6 /64) and per account on that client, instead of per username alone, so a guesser on one machine can no longer lock the administrator out everywhere.
+- The web UI's session token is kept in an `HttpOnly`, `SameSite=Strict` cookie that page scripts cannot read. The page holds only a request token that must accompany the cookie. Browsers signed in with an earlier version are asked to sign in again. keystonectl is unaffected.
+
+## [0.5.4] - 2026-11-29
+
 ### Added
+- **LAN notifications** served by ntfy (new `notifications` component and Notifications page). Devices on the LAN subscribe to the router's own ntfy, so alerts arrive while the WAN is down. ntfy binds loopback only; the web service forwards its port from the LAN addresses while notifications are on.
+- WAN outage announcements: three failed gateway probe rounds (about 15 seconds) announce an outage, per address family, plus a notice when the DHCP session is reset automatically.
 - Automatic DHCP session reset for ISPs that stop routing IPv4 after a reboot or reconfigure (off by default; "Reset the DHCP session automatically" under a WAN's DHCPv4 options). When the IPv4 gateway is silent for 3 probes in a row while the IPv6 gateway answers (or, on a WAN without IPv6, the carrier is up and the gateway's ARP entry resolves), Keystone releases the lease and bounces the link, once. It tries again only after IPv4 has been answering for a minute.
 
 ### Changed
-- The Networkd Preview page is now Config Preview. It shows every file the saved configuration would deploy, for networkd, the firewall, DNS and DHCP, the web server, DNS filtering, Wi-Fi, UPnP and traffic shaping, grouped by component. `GET /networkd-preview` is replaced by `GET /config-preview`.
-- The separate Preview tabs under Firewall, DNS & DHCP and Web Server are removed; Config Preview replaces them. The daemon endpoints remain.
+- Moved to zbus 6, which clears the RustSec "unmaintained" advisories for zvariant, zvariant_derive and zbus_names.
+
+### Security
+- Updated `url` to 2.5.9 (RUSTSEC-2026-0592) and allowed `libsqlite3-sys` up to 0.40 (RUSTSEC-2026-0459). Keystone links the system SQLite, so the package now requires `sqlite>=3.54.0`.
+
+## [0.5.3] - 2026-11-04
+
+### Added
+- Allowing a domain from the DNS query log opens a dialog offering the exact name or a wildcard for it and each parent domain, down to the registrable domain (never `*.co.uk`).
 - `keystonectl preview [component]` prints the generated files of every component, or of one (`keystonectl preview dnsmasq`). It replaces `keystonectl firewall preview` and `keystonectl dnsmasq preview`.
+
+### Changed
+- The separate Preview tabs under Firewall, DNS & DHCP and Web Server are removed; Config Preview replaces them. The daemon endpoints remain.
+
+## [0.5.2] - 2026-11-02
+
+### Changed
+- The Networkd Preview page is now Config Preview. It shows every file the saved configuration would deploy, for networkd, the firewall, DNS and DHCP, the web server, DNS filtering, Wi-Fi, UPnP and traffic shaping, grouped by component. `GET /networkd-preview` is replaced by `GET /config-preview`.
+
+### Fixed
+- A DNS filtering group with a single hand-written list entry loaded nothing: Blocky read the entry as a file path.
+
+## [0.5.1] - 2026-11-02
+
+### Fixed
+- Allowing a domain from the DNS query log failed for fully qualified names such as `sentry.io.`.
+
+### Security
+- `jsonwebtoken` uses the aws-lc-rs backend, dropping the vulnerable `crypto-bigint` (RUSTSEC-2026-0387) and the unfixed `rsa` (RUSTSEC-2023-0071), so its audit exception is gone. Updated `ctutils` to 0.4.6 (RUSTSEC-2026-0385).
 
 ## [0.5.0] - 2026-10-22
 

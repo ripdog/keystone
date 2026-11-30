@@ -51,6 +51,10 @@ fn status_hint(status: hyper::StatusCode) -> &'static str {
         hyper::StatusCode::UNAUTHORIZED => {
             "\nYour session is missing or has expired; run 'keystonectl login'."
         }
+        // The daemon refuses configuration endpoints until setup is complete.
+        hyper::StatusCode::PRECONDITION_REQUIRED => {
+            "\nSetup is not complete yet; run 'keystonectl setup', or 'keystonectl complete-setup-now' after configuring by script."
+        }
         _ => "",
     }
 }
@@ -265,5 +269,12 @@ mod tests {
     fn unauthorized_suggests_login() {
         assert!(status_hint(hyper::StatusCode::UNAUTHORIZED).contains("login"));
         assert!(status_hint(hyper::StatusCode::BAD_REQUEST).is_empty());
+    }
+
+    #[test]
+    fn setup_required_points_at_setup() {
+        assert!(
+            status_hint(hyper::StatusCode::PRECONDITION_REQUIRED).contains("keystonectl setup")
+        );
     }
 }

@@ -118,9 +118,17 @@ cleanup() {
 # Set up cleanup trap
 trap cleanup EXIT
 
+# Drop vagrant's noise (its .1 IP warning, progress and fog lines). It always
+# succeeds, so under pipefail a command's status is the remote command's own,
+# even when it prints nothing.
+filter_vagrant_noise() {
+    grep -v -e "You assigned a static IP ending in" -e "This is very often used by the router" \
+        -e "network to not work properly" -e "^==>" -e "^\[fog\]\[WARNING\]" || true
+}
+
 # Helper to run commands on router VM (filter out vagrant's annoying .1 IP warning)
 router_ssh() {
-    vagrant ssh router -c "$1" 2>&1 | grep -v "You assigned a static IP ending in" | grep -v "This is very often used by the router" | grep -v "network to not work properly" | grep -v "^==>" | grep -v "^\[fog\]\[WARNING\]"
+    vagrant ssh router -c "$1" 2>&1 | filter_vagrant_noise
 }
 
 # Run command on router, return exit code only (for checks)
@@ -129,7 +137,7 @@ router_ssh_check() {
 }
 
 router_ssh_sudo() {
-    vagrant ssh router -c "sudo $1" 2>&1 | grep -v "You assigned a static IP ending in" | grep -v "This is very often used by the router" | grep -v "network to not work properly" | grep -v "^==>" | grep -v "^\[fog\]\[WARNING\]"
+    vagrant ssh router -c "sudo $1" 2>&1 | filter_vagrant_noise
 }
 
 # Run sudo command on router, return exit code only (for checks)
@@ -139,7 +147,7 @@ router_ssh_sudo_check() {
 
 # Helper to run commands on client VM
 client_ssh() {
-    vagrant ssh client -c "$1" 2>&1 | grep -v "You assigned a static IP ending in" | grep -v "This is very often used by the router" | grep -v "network to not work properly" | grep -v "^==>" | grep -v "^\[fog\]\[WARNING\]"
+    vagrant ssh client -c "$1" 2>&1 | filter_vagrant_noise
 }
 
 # Wait for a command to succeed with timeout
@@ -364,36 +372,31 @@ log_success "Setup completed"
 
 # Ensure interface roles/zones are assigned so NAT/forwarding rules can be generated.
 # We keep this in the Keystone config layer (not OS-level firewall commands).
-log_info "Ensuring Keystone managed interfaces are configured..."
-IFACE_COUNT=$(router_ssh_sudo "$KEYSTONECTL interfaces list --json" 2>/dev/null | grep -o '"name"' | wc -l | tr -d '[:space:]' || echo 0)
-IFACE_COUNT=${IFACE_COUNT:-0}
-if [[ "$IFACE_COUNT" -lt 2 ]]; then
-    log_info "No managed interfaces found; seeding WAN=eth0 (DHCP) and LAN=eth1 (192.168.100.1/24)"
-    vagrant ssh router -c "cat <<'EOF' | sudo $KEYSTONECTL interfaces save >/dev/null
+# Saving the managed list sets roles only and keeps each interface's settings,
+# so it is safe to repeat on every run.
+log_info "Ensuring Keystone managed interfaces are configured (WAN=eth0, LAN=eth1)..."
+vagrant ssh router -c "cat <<'EOF' | sudo $KEYSTONECTL interfaces save >/dev/null
 {
   \"interfaces\": [
-    {
-      \"name\": \"eth0\",
-      \"role\": \"WAN\",
-      \"enabled\": true,
-      \"dhcp_mode\": \"Yes\",
-      \"ip_forward\": \"Yes\",
-      \"ip_masquerade\": \"Ipv4\"
-    },
-    {
-      \"name\": \"eth1\",
-      \"role\": \"LAN\",
-      \"enabled\": true,
-      \"addresses\": [
-        { \"address\": \"192.168.100.1/24\", \"scope\": \"Global\" }
-      ],
-      \"ip_forward\": \"Yes\",
-      \"ip_masquerade\": \"No\"
-    }
+    { \"name\": \"eth0\", \"role\": \"WAN\", \"static_ip\": null, \"enabled\": true },
+    { \"name\": \"eth1\", \"role\": \"LAN\", \"static_ip\": \"$ROUTER_LAN_IP/24\", \"enabled\": true }
   ]
 }
 EOF"
+
+# The LAN address lives in eth1's interface configuration, which keystonectl
+# has no command for, so it is saved through the daemon socket with the token
+# that keystonectl login stored for root. The apply below then writes it into
+# Keystone's own networkd file for eth1.
+log_info "Setting the LAN address $ROUTER_LAN_IP/24 on eth1..."
+LAN_CONFIG_JSON='{"config":{"name":"eth1","role":"LAN","enabled":true,"dhcp_mode":"no","addresses":[{"address":"'"$ROUTER_LAN_IP"'/24","label":null,"scope":"global"}],"routes":[],"dns_servers":[],"search_domains":[],"gateway":null,"ipv6_accept_ra":false,"ip_forward":"yes","ip_masquerade":"no"}}'
+LAN_CONFIG_OUTPUT=$(router_ssh_sudo "curl -sS --unix-socket /run/keystone/keystone.sock -H \"authorization: Bearer \$(sudo cat /root/.local/state/keystone/token)\" -H 'content-type: application/json' -d '$LAN_CONFIG_JSON' http://keystone/interface-config" || true)
+if ! echo "$LAN_CONFIG_OUTPUT" | grep -q '"success":true'; then
+    log_error "Failed to save eth1's interface configuration:"
+    echo "$LAN_CONFIG_OUTPUT"
+    exit 1
 fi
+log_success "eth1 configured as LAN with $ROUTER_LAN_IP/24"
 
 log_info "Ensuring firewall zones are bound to interfaces..."
 ZONES_JSON=$(router_ssh_sudo "$KEYSTONECTL firewall zones list --json" 2>/dev/null || true)
@@ -428,29 +431,39 @@ if ! router_ssh_sudo "$KEYSTONECTL firewall input-rules list" | grep -q "Allow S
     router_ssh_sudo "$KEYSTONECTL firewall input-rules add --name 'Allow SSH management (test)' --zone wan --protocol tcp --port 22 --action accept" >/dev/null
 fi
 
-log_info "Applying Keystone firewall/router configuration..."
-DEFAULT_APPLY_OUTPUT=$(router_ssh_sudo "$KEYSTONECTL firewall apply" 2>&1 || true)
+log_info "Applying the Keystone configuration (networkd, firewall and the rest)..."
+DEFAULT_APPLY_OUTPUT=$(router_ssh_sudo "$KEYSTONECTL --json apply" 2>&1 || true)
 
-if echo "$DEFAULT_APPLY_OUTPUT" | grep -q "Session ID"; then
-    SESSION_ID=$(echo "$DEFAULT_APPLY_OUTPUT" | grep -oP 'Session ID: \K[a-f0-9-]+')
-    log_info "Confirming firewall (session: $SESSION_ID)..."
+apply_field() {
+    echo "$DEFAULT_APPLY_OUTPUT" | python3 -c "import json, sys; print(str(json.load(sys.stdin).get('$1')).lower())" 2>/dev/null
+}
+if [[ "$(apply_field success)" != "true" ]]; then
+    log_error "Failed to apply the configuration:"
+    echo "$DEFAULT_APPLY_OUTPUT"
+    exit 1
+elif [[ "$(apply_field firewall_pending_confirmation)" == "true" ]]; then
+    log_info "Confirming the apply..."
 
-    # Firewall apply may disrupt SSH if the host network is treated as WAN.
+    # The apply may disrupt SSH if the host network is treated as WAN.
     # Confirm quickly, but don't hang the whole test if SSH drops.
-    if timeout 20 vagrant ssh router -c "sudo $KEYSTONECTL firewall confirm --session-id $SESSION_ID" >/dev/null 2>&1; then
-        log_success "Firewall applied and confirmed"
+    if timeout 20 vagrant ssh router -c "sudo $KEYSTONECTL confirm" >/dev/null 2>&1; then
+        log_success "Configuration applied and confirmed"
     else
-        log_warn "Firewall confirm disrupted SSH; reloading router to continue"
+        log_warn "Confirm disrupted SSH; reloading router to continue"
         vagrant reload router 2>&1 | grep -E "^==>|Machine" || true
         sleep 10
         wait_for "Router SSH" "router_ssh_check 'echo ok'" 120 5
-        log_info "Retrying firewall confirm after reload..."
-        router_ssh_sudo "$KEYSTONECTL firewall confirm --session-id $SESSION_ID" >/dev/null || true
-        log_warn "Continuing after firewall apply; verify nftables later"
+        log_info "Retrying the confirm after reload..."
+        router_ssh_sudo "$KEYSTONECTL confirm" >/dev/null || true
+        log_warn "Continuing after the apply; verify nftables and networkd later"
     fi
 else
-    log_error "Failed to apply firewall:"
-    echo "$DEFAULT_APPLY_OUTPUT"
+    log_success "Configuration applied (nothing awaited confirmation)"
+fi
+
+if ! wait_for "LAN address on eth1" "router_ssh_check 'ip -4 addr show eth1 | grep -q \"inet $ROUTER_LAN_IP/24\"'" 30 2; then
+    log_error "eth1 did not get $ROUTER_LAN_IP/24 from Keystone's networkd configuration:"
+    router_ssh "ip -br addr show eth1; ls /etc/systemd/network/; cat /etc/systemd/network/50-keystone-eth1.network" || true
     exit 1
 fi
 

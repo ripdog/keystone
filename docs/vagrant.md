@@ -57,7 +57,7 @@ After editing code on the host, re-sync with `vagrant rsync` (or let the `just v
 
 1. Brings up the router and client VMs.
 2. Builds Keystone on the host (the VM lacks the pinned toolchain), copies the debug binaries in and starts the daemon on the router. With `--package FILE` it instead installs that `keystone-router` package and runs the daemon and web UI under their shipped systemd units, so their sandboxing is tested too. Build one without overwriting a release with `PKGDEST=/some/dir makepkg -f`.
-3. Runs the default router setup with `keystonectl` (WAN/LAN roles, dnsmasq, firewall zones).
+3. Runs the default router setup with `keystonectl`: WAN/LAN roles, the LAN address `192.168.100.1/24` on `eth1`, firewall zones and dnsmasq, applied with the unified apply so Keystone's own networkd files configure the interfaces.
 4. Checks that the client receives a DHCP lease from the router.
 5. Checks client → router → internet connectivity and that firewall rules are enforced.
 

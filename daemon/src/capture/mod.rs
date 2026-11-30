@@ -2,9 +2,9 @@
 //!
 //! Two processes do the work so that nothing parses packets with privilege:
 //!
-//! * the capture process, `tcpdump -w -`, inherits the daemon's capabilities,
-//!   opens the interface and writes raw pcap to a pipe. With `-w` it decodes
-//!   nothing.
+//! * the capture process, `tcpdump -w -`, runs as `nobody` with only
+//!   `CAP_NET_RAW` (through `setpriv`), opens the interface and writes raw
+//!   pcap to a pipe. With `-w` it decodes nothing.
 //! * the viewer, `tcpdump -r -`, decodes those packets into text lines. It runs
 //!   as `nobody` with no capabilities and no supplementary groups, through
 //!   `setpriv`, because packet dissectors have a history of memory bugs.
@@ -166,13 +166,32 @@ pub fn capture_args(request: &CaptureRequest, expression: &str) -> Vec<String> {
     args.push(request.snaplen.to_string());
     args.push("-c".into());
     args.push(request.max_packets.to_string());
-    // This process only writes raw packets, so there is nothing to drop
-    // privileges for. Naming root stops tcpdump choosing a user itself.
-    args.extend(["-Z", "root", "-w", "-"].map(String::from));
+    args.extend(["-w", "-"].map(String::from));
     if !expression.is_empty() {
         args.push("--".into());
         args.push(expression.to_string());
     }
+    args
+}
+
+/// `setpriv` arguments that start the capture process as `nobody`, keeping
+/// only `CAP_NET_RAW` to open the interface.
+///
+/// tcpdump changes its own identity only when started as root. Doing that
+/// needs capabilities the daemon's unit does not grant (`-Z root` fails with
+/// "capng_change_id(): return -3" on Arch's build), and builds disagree on
+/// what `-Z root` means. As `nobody` there is nothing for it to drop.
+pub fn capture_command(tcpdump: &Path, request: &CaptureRequest, expression: &str) -> Vec<String> {
+    let mut args = vec![
+        format!("--reuid={UNPRIVILEGED_ID}"),
+        format!("--regid={UNPRIVILEGED_ID}"),
+        "--clear-groups".into(),
+        "--inh-caps=-all,+net_raw".into(),
+        "--ambient-caps=-all,+net_raw".into(),
+        "--no-new-privs".into(),
+        tcpdump.display().to_string(),
+    ];
+    args.extend(capture_args(request, expression));
     args
 }
 
@@ -425,8 +444,16 @@ async fn run(
     expression: &str,
     file: tokio::fs::File,
 ) -> Outcome {
-    let mut capture = match Command::new(&env.tcpdump)
-        .args(capture_args(request, expression))
+    // setpriv starts tcpdump, so a missing tcpdump would surface only as
+    // setpriv's exit status.
+    if !env.tcpdump.is_file() {
+        return Outcome::Unavailable(format!(
+            "{} is not installed. Install the tcpdump package.",
+            env.tcpdump.display()
+        ));
+    }
+    let mut capture = match Command::new(&env.setpriv)
+        .args(capture_command(&env.tcpdump, request, expression))
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -438,8 +465,8 @@ async fn run(
         Ok(child) => child,
         Err(error) => {
             return Outcome::Unavailable(format!(
-                "could not start {}: {error}. Install the tcpdump package.",
-                env.tcpdump.display()
+                "could not start {}: {error}. It is part of util-linux.",
+                env.setpriv.display()
             ));
         }
     };
@@ -727,11 +754,13 @@ mod tests {
         let split = args.iter().position(|arg| arg == "--").unwrap();
         assert_eq!(args.len(), split + 2, "{args:?}");
         assert_eq!(args[split + 1], "src host 10.0.0.1");
-        // Raw output, no privilege drop to a user tcpdump picks itself, and
-        // no promiscuous mode.
-        for wanted in ["-w", "-p", "-Z", "root", "--immediate-mode", "-U"] {
+        // Raw output and no promiscuous mode.
+        for wanted in ["-w", "-p", "--immediate-mode", "-U"] {
             assert!(args.iter().any(|arg| arg == wanted), "{wanted} in {args:?}");
         }
+        // tcpdump is not asked to change identity: that needs capabilities the
+        // daemon's unit does not grant.
+        assert!(!args.iter().any(|arg| arg == "-Z"), "{args:?}");
         assert_eq!(
             args[args.iter().position(|a| a == "-i").unwrap() + 1],
             "eth1"
@@ -781,6 +810,25 @@ mod tests {
         assert_eq!(&args[program + 1..program + 3], ["-r", "-"]);
         // Plain by default.
         assert!(!args.iter().any(|a| a == "-v" || a == "-vv" || a == "-e"));
+    }
+
+    #[test]
+    fn the_capture_runs_as_nobody_with_only_the_raw_socket_capability() {
+        let tcpdump = Path::new("/usr/bin/tcpdump");
+        let args = capture_command(tcpdump, &request(vec![]), "");
+        assert_eq!(args[0], "--reuid=65534");
+        assert_eq!(args[1], "--regid=65534");
+        for wanted in [
+            "--clear-groups",
+            "--inh-caps=-all,+net_raw",
+            "--ambient-caps=-all,+net_raw",
+            "--no-new-privs",
+        ] {
+            assert!(args.iter().any(|arg| arg == wanted), "{wanted} in {args:?}");
+        }
+        let program = args.iter().position(|a| a == "/usr/bin/tcpdump").unwrap();
+        assert!(args[..program].iter().all(|arg| arg.starts_with("--")));
+        assert_eq!(args[program + 1..], capture_args(&request(vec![]), ""));
     }
 
     #[test]

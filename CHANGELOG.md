@@ -4,6 +4,9 @@ All notable changes to Keystone are recorded here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Fixed
+- Packet capture failed under the packaged service with `tcpdump: capng_change_id(): return -3`. The capturing tcpdump now runs as `nobody` with only `CAP_NET_RAW`, like the packet decoder.
+
 ### Security
 - Login no longer reveals which usernames exist: an unknown username gets the same answer as a wrong password, after the same password-hashing work.
 - Failed logins are throttled per client (an IPv4 address or IPv6 /64) and per account on that client, instead of per username alone, so a guesser on one machine can no longer lock the administrator out everywhere.

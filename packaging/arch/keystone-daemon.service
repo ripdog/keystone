@@ -42,7 +42,7 @@ ConfigurationDirectoryMode=0755
 # CAP_CHOWN gives the socket to the web UI's group. Nothing needs CAP_SYS_ADMIN
 # (namespaces, mounts, hostname): it is deliberately absent.
 # Packet capture (capture/mod.rs) uses CAP_NET_RAW for tcpdump's raw socket, and
-# CAP_SETUID/SETGID so setpriv can start the packet decoder as nobody. The
+# CAP_SETUID/SETGID so setpriv can start tcpdump and its decoder as nobody. The
 # capture file goes in /run/keystone/capture, under RuntimeDirectory= below. A
 # unit test keeps these in place.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN CAP_SETUID CAP_SETGID

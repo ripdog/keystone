@@ -809,9 +809,12 @@ pub async fn settle_session(db: &Database, session_id: &str, status: SnapshotSta
 ///
 /// Firewall restore issues a new session id, so a pending row is re-linked to
 /// an unclaimed live session when its own id is gone. A pending row with no
-/// live session was resolved while the daemon was down and is marked rolled
-/// back, because its rollback has already happened.
-pub async fn reconcile_on_startup(db: &Database, live_sessions: &[String]) -> Result<()> {
+/// live session was rolled back while the daemon was down: startup restores
+/// the files and the ruleset of an expired apply but not its configuration.
+/// Those sessions are returned, still pending, for the caller to settle as
+/// rolled back, which also reverts their configuration. A row without a
+/// session id cannot be settled and is marked rolled back here.
+pub async fn reconcile_on_startup(db: &Database, live_sessions: &[String]) -> Result<Vec<String>> {
     let pending: Vec<SnapshotInfo> = list_snapshots(db)
         .await?
         .into_iter()
@@ -828,6 +831,7 @@ pub async fn reconcile_on_startup(db: &Database, live_sessions: &[String]) -> Re
         })
         .collect();
 
+    let mut rolled_back = Vec::new();
     for snapshot in &pending {
         let still_live = snapshot
             .session_id
@@ -844,9 +848,16 @@ pub async fn reconcile_on_startup(db: &Database, live_sessions: &[String]) -> Re
                     .execute(db.pool())
                     .await?;
             }
-            None => {
-                mark_status(db, snapshot.id, SnapshotStatus::RolledBack).await?;
-            }
+            None => match &snapshot.session_id {
+                Some(session) => {
+                    if !rolled_back.contains(session) {
+                        rolled_back.push(session.clone());
+                    }
+                }
+                None => {
+                    mark_status(db, snapshot.id, SnapshotStatus::RolledBack).await?;
+                }
+            },
         }
     }
 
@@ -868,7 +879,7 @@ pub async fn reconcile_on_startup(db: &Database, live_sessions: &[String]) -> Re
         )
         .await?;
     }
-    Ok(())
+    Ok(rolled_back)
 }
 
 // ============================================================================
@@ -1896,8 +1907,15 @@ pub(crate) mod tests {
         assert_eq!(relinked.session_id.as_deref(), Some("new-session"));
 
         // With nothing live, the expired pending change has been rolled back.
-        reconcile_on_startup(&db, &[]).await.unwrap();
-        assert_eq!(status_of(&db, restart.id).await, SnapshotStatus::RolledBack);
+        // Its session is returned, still pending, for the caller to settle.
+        assert_eq!(
+            reconcile_on_startup(&db, &[]).await.unwrap(),
+            vec!["new-session".to_string()]
+        );
+        assert_eq!(
+            status_of(&db, restart.id).await,
+            SnapshotStatus::PendingConfirmation
+        );
     }
 
     #[tokio::test]

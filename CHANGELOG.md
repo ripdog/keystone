@@ -8,6 +8,7 @@ All notable changes to Keystone are recorded here. The format follows [Keep a Ch
 - Packet capture failed under the packaged service with `tcpdump: capng_change_id(): return -3`. The capturing tcpdump now runs as `nobody` with only `CAP_NET_RAW`, like the packet decoder.
 - An interface rename that was not confirmed left the LAN unreachable: the rollback restored the configuration for the old name while the device kept the new one. A rollback now renames the device back, removes its `.link` file and points the configuration at the old name again, releasing a DHCP lease first as the rename does. A rename interrupted by a restart is undone the same way.
 - When an apply that changed both the network and the firewall rolled back, its configuration was reverted and the services were applied again twice, once for each rollback timer, at the same moment. It now happens once.
+- An unconfirmed apply whose rollback time passed while the daemon was stopped had its network files and firewall rules restored at the next start, but its edits stayed in the saved configuration, and the services that apply without a rollback timer kept running them. Startup now reverts the configuration and applies those services again, as a rollback while running does.
 
 ### Security
 - Login no longer reveals which usernames exist: an unknown username gets the same answer as a wrong password, after the same password-hashing work.

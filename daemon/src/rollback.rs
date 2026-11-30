@@ -192,6 +192,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_apply_rolled_back_while_the_daemon_was_down_is_reverted_at_startup() {
+        let scratch = Scratch::new();
+        let db = open(&scratch).await;
+        snapshots::record_applied(&db, None, None, &Component::ALL, "baseline").await;
+        let before = dnsmasq_cache_size(&db).await;
+        sqlx::query("UPDATE dnsmasq_config SET cache_size = ? WHERE id = 1")
+            .bind(before + 7)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        snapshots::record_applied(&db, None, Some("s1"), &[Component::Dnsmasq], "rejected").await;
+
+        // Its rollback timer expired while the daemon was down, so no session
+        // is live at startup.
+        let rolled_back = snapshots::reconcile_on_startup(&db, &[]).await.unwrap();
+        assert_eq!(rolled_back, vec!["s1".to_string()]);
+        let components = claim_rolled_back(&db, "s1").await;
+        assert_eq!(components, vec![Component::Dnsmasq]);
+        revert_configuration(&db, &components).await.unwrap();
+
+        assert_eq!(dnsmasq_cache_size(&db).await, before);
+        assert!(
+            snapshots::reconcile_on_startup(&db, &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn a_session_rolled_back_twice_is_claimed_once() {
         let scratch = Scratch::new();
         let db = open(&scratch).await;

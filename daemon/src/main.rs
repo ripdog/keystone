@@ -241,8 +241,16 @@ async fn main() -> anyhow::Result<()> {
     {
         live_sessions.push(session);
     }
-    if let Err(error) = snapshots::reconcile_on_startup(&db, &live_sessions).await {
-        warn!("Failed to reconcile configuration snapshots: {error:#}");
+    match snapshots::reconcile_on_startup(&db, &live_sessions).await {
+        // Startup restored their files and ruleset; return the configuration
+        // to match, as a rollback while running does.
+        Ok(rolled_back) => {
+            for session in rolled_back {
+                warn!("Apply session {session} was rolled back while the daemon was down");
+                rollback::settle_rolled_back(&db, &session).await;
+            }
+        }
+        Err(error) => warn!("Failed to reconcile configuration snapshots: {error:#}"),
     }
     ssh::start_reconciler(db.clone());
     caddy::start_reconciler(db.pool().clone());

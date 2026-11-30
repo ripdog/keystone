@@ -39,7 +39,14 @@ Vagrant.configure("2") do |config|
     router.vm.hostname = "keystone-router"
     
     # Synced folder for source code
-    router.vm.synced_folder ".", "/src", type: "rsync"
+    # Build output, packages, ISOs and captures stay on the host: syncing
+    # them made `vagrant up` copy tens of gigabytes.
+    router.vm.synced_folder ".", "/src", type: "rsync",
+      rsync__exclude: [
+        ".git/", ".idea/", "target/", "/target-pkg/", "/pkg/", "/src/",
+        "web-ui/dist/", "/logs/", "/pcaps/", "*.iso", "*.pkg.tar.*",
+        "*.src.tar.*", "session-*",
+      ]
     
     # NETWORK 1: Management (NAT) - automatically created by vagrant-libvirt
     # This is for SSH access and internet connectivity (package downloads)

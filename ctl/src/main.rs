@@ -40,109 +40,20 @@ use std::path::Path;
 
 pub const SOCKET_PATH: &str = "/run/keystone/keystone.sock";
 
-pub fn state(state: &SystemState) {
-    println!("=== System State ===\n");
-
-    println!("Interfaces ({}):", state.interfaces.len());
-    for iface in &state.interfaces {
-        let status = if iface.enabled { "UP" } else { "DOWN" };
-        let dhcp = if iface.dhcp_enabled { "DHCP" } else { "static" };
-        println!("  {} [{}] ({}, {})", iface.name, iface.role, dhcp, status);
-        for addr in &iface.ipv4_addresses {
-            println!("    IPv4: {addr}");
-        }
-        for addr in &iface.ipv6_addresses {
-            println!("    IPv6: {addr}");
-        }
-        if iface.ipv4_addresses.is_empty() && iface.ipv6_addresses.is_empty() {
-            println!("    No addresses");
-        }
+/// The firewall zones for a human-readable summary: not fetched for JSON
+/// output, and `None` when the daemon cannot list them (before setup, say).
+async fn pretty_zones(
+    authed: &client::AuthedDaemonClient<'_>,
+    json: bool,
+) -> Option<Vec<keystone_core::FirewallZone>> {
+    if json {
+        return None;
     }
-
-    // TODO: Add firewall zone display once FirewallConfig is integrated
-    println!("\nFirewall: Zone-based firewall (run 'keystonectl firewall' for details)");
-}
-
-pub fn dashboard(dashboard: &DashboardResponse) {
-    state(&dashboard.state);
-
-    println!("\nInterface Counters:");
-    for counter in &dashboard.interface_counters {
-        println!(
-            "  {}: RX {} bytes ({} pkts), TX {} bytes ({} pkts)",
-            counter.name,
-            format_bytes(counter.rx_bytes),
-            counter.rx_packets,
-            format_bytes(counter.tx_bytes),
-            counter.tx_packets
-        );
-    }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    if bytes >= 1_000_000_000 {
-        format!("{:.2}G", bytes as f64 / 1_000_000_000.0)
-    } else if bytes >= 1_000_000 {
-        format!("{:.2}M", bytes as f64 / 1_000_000.0)
-    } else if bytes >= 1_000 {
-        format!("{:.2}K", bytes as f64 / 1_000.0)
-    } else {
-        format!("{}", bytes)
-    }
-}
-
-pub fn users(response: &UsersResponse) {
-    println!("=== Users ===\n");
-    println!("{:<6} {:<20} {:<30}", "ID", "Username", "Email");
-    println!("{}", "-".repeat(60));
-    for user in &response.users {
-        let email = user.email.as_deref().unwrap_or("-");
-        println!("{:<6} {:<20} {:<30}", user.id, user.username, email);
-    }
-}
-
-pub fn save_user(response: &SaveUserResponse) {
-    if response.success {
-        println!("✓ {}", response.message);
-        if let Some(id) = response.user_id {
-            println!("  User ID: {}", id);
-        }
-    } else {
-        println!("✗ {}", response.message);
-    }
-}
-
-pub fn delete_user(response: &DeleteUserResponse) {
-    if response.success {
-        println!("✓ {}", response.message);
-    } else {
-        println!("✗ {}", response.message);
-    }
-}
-
-pub fn managed_interfaces(response: &ManagedInterfacesResponse) {
-    println!("=== Managed Interfaces ===\n");
-    println!(
-        "{:<15} {:<6} {:<20} {:<8}",
-        "Name", "Role", "Static IP", "Enabled"
-    );
-    println!("{}", "-".repeat(55));
-    for iface in &response.interfaces {
-        let ip = iface.static_ip.as_deref().unwrap_or("DHCP");
-        let enabled = if iface.enabled { "yes" } else { "no" };
-        println!(
-            "{:<15} {:<6} {:<20} {:<8}",
-            iface.name, iface.role, ip, enabled
-        );
-    }
-}
-
-pub fn save_interfaces(response: &SaveManagedInterfacesResponse) {
-    if response.success {
-        println!("✓ {}", response.message);
-    } else {
-        println!("✗ {}", response.message);
-    }
+    authed
+        .get::<keystone_core::FirewallZonesResponse>("/firewall/zones")
+        .await
+        .ok()
+        .map(|response| response.zones)
 }
 
 fn main() -> Result<()> {
@@ -213,7 +124,12 @@ async fn run() -> Result<()> {
             // fall back to prompting the user to run the setup wizard.
             let authed = client.authed(get_token(None)?);
             match authed.get::<DashboardResponse>("/dashboard").await {
-                Ok(response) => output(cli.json, &response, pretty::dashboard),
+                Ok(response) => {
+                    let zones = pretty_zones(&authed, cli.json).await;
+                    output(cli.json, &response, |r| {
+                        pretty::dashboard(r, zones.as_deref())
+                    });
+                }
                 Err(e) => {
                     eprintln!("{e}");
                     eprintln!(
@@ -258,13 +174,17 @@ async fn run() -> Result<()> {
         Some(Commands::State { token }) => {
             let authed = client.authed(get_token(token)?);
             let response: SystemState = authed.get("/state").await?;
-            output(cli.json, &response, pretty::state);
+            let zones = pretty_zones(&authed, cli.json).await;
+            output(cli.json, &response, |r| pretty::state(r, zones.as_deref()));
         }
 
         Some(Commands::Dashboard { token }) => {
             let authed = client.authed(get_token(token)?);
             let response: DashboardResponse = authed.get("/dashboard").await?;
-            output(cli.json, &response, pretty::dashboard);
+            let zones = pretty_zones(&authed, cli.json).await;
+            output(cli.json, &response, |r| {
+                pretty::dashboard(r, zones.as_deref())
+            });
         }
 
         Some(Commands::Apply { token, confirm }) => {

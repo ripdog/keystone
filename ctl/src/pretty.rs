@@ -33,25 +33,73 @@ pub fn login(response: &LoginResponse) {
     }
 }
 
-pub fn state(state: &SystemState) {
+/// System state, followed by the firewall zones when they could be read.
+pub fn state(state: &SystemState, zones: Option<&[FirewallZone]>) {
     println!("=== System State ===\n");
 
     println!("Interfaces ({}):", state.interfaces.len());
     for iface in &state.interfaces {
         let status = if iface.enabled { "UP" } else { "DOWN" };
-        let addr = iface.address.as_deref().unwrap_or("no address");
         let dhcp = if iface.dhcp_enabled { "DHCP" } else { "static" };
-        println!(
-            "  {} [{}] {} ({}, {})",
-            iface.name, iface.role, addr, dhcp, status
-        );
+        println!("  {} [{}] ({}, {})", iface.name, iface.role, dhcp, status);
+        for addr in &iface.ipv4_addresses {
+            println!("    IPv4: {addr}");
+        }
+        for addr in &iface.ipv6_addresses {
+            println!("    IPv6: {addr}");
+        }
+        if iface.ipv4_addresses.is_empty() && iface.ipv6_addresses.is_empty() {
+            println!("    No addresses");
+        }
     }
 
-    println!("\nFirewall: Zone-based firewall (run 'keystonectl firewall' for details)");
+    match zones {
+        Some(zones) => {
+            println!("\nFirewall zones ({}):", zones.len());
+            for line in zone_summary(zones) {
+                println!("  {line}");
+            }
+        }
+        None => println!("\nFirewall zones: unavailable (try 'keystonectl firewall zones list')"),
+    }
 }
 
-pub fn dashboard(dashboard: &DashboardResponse) {
-    state(&dashboard.state);
+/// One line per zone: its name, role, interfaces and input policy.
+fn zone_summary(zones: &[FirewallZone]) -> Vec<String> {
+    if zones.is_empty() {
+        return vec!["No zones configured".to_string()];
+    }
+    zones
+        .iter()
+        .map(|zone| {
+            let mut tags = Vec::new();
+            if zone.is_wan {
+                tags.push("WAN");
+            }
+            if zone.masquerade_ipv4 {
+                tags.push("NAT");
+            }
+            let tags = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", tags.join(", "))
+            };
+            let interfaces = if zone.interfaces.is_empty() {
+                "no interfaces".to_string()
+            } else {
+                zone.interfaces.join(", ")
+            };
+            format!(
+                "{}{tags}: {interfaces}; input {}",
+                zone.name, zone.default_input_policy
+            )
+        })
+        .collect()
+}
+
+/// System state and interface counters, followed by the firewall zones.
+pub fn dashboard(dashboard: &DashboardResponse, zones: Option<&[FirewallZone]>) {
+    state(&dashboard.state, zones);
 
     println!("\nInterface Counters:");
     for counter in &dashboard.interface_counters {
@@ -879,9 +927,46 @@ pub fn snapshot_list(response: &SnapshotListResponse) {
             snapshot.kind.as_str(),
             snapshot.status.as_str(),
             components,
-            crate::format_bytes(snapshot.size_bytes),
+            format_bytes(snapshot.size_bytes),
             snapshot.actor.as_deref().unwrap_or("-"),
             snapshot.note.as_deref().unwrap_or("")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zone_summary_names_role_interfaces_and_policy() {
+        let zones = [
+            FirewallZone {
+                name: "wan".into(),
+                interfaces: vec!["wan0".into()],
+                is_wan: true,
+                masquerade_ipv4: true,
+                ..Default::default()
+            },
+            FirewallZone {
+                name: "lan".into(),
+                interfaces: vec!["br0".into(), "wlan0".into()],
+                default_input_policy: FirewallPolicy::Accept,
+                ..Default::default()
+            },
+            FirewallZone {
+                name: "guest".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            zone_summary(&zones),
+            [
+                "wan [WAN, NAT]: wan0; input drop",
+                "lan: br0, wlan0; input accept",
+                "guest: no interfaces; input drop",
+            ]
+        );
+        assert_eq!(zone_summary(&[]), ["No zones configured"]);
     }
 }

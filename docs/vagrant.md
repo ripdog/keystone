@@ -53,10 +53,10 @@ After editing code on the host, re-sync with `vagrant rsync` (or let the `just v
 
 ## What the integration test does
 
-[`scripts/integration-test.sh`](../scripts/integration-test.sh) (flags: `--skip-build`, `--skip-provision`, `--keep-vms`):
+[`scripts/integration-test.sh`](../scripts/integration-test.sh) (flags: `--skip-build`, `--skip-provision`, `--keep-vms`, `--package FILE`):
 
 1. Brings up the router and client VMs.
-2. Builds Keystone and starts the daemon on the router.
+2. Builds Keystone on the host (the VM lacks the pinned toolchain), copies the debug binaries in and starts the daemon on the router. With `--package FILE` it instead installs that `keystone-router` package and runs the daemon and web UI under their shipped systemd units, so their sandboxing is tested too. Build one without overwriting a release with `PKGDEST=/some/dir makepkg -f`.
 3. Runs the default router setup with `keystonectl` (WAN/LAN roles, dnsmasq, firewall zones).
 4. Checks that the client receives a DHCP lease from the router.
 5. Checks client → router → internet connectivity and that firewall rules are enforced.

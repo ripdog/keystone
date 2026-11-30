@@ -31,10 +31,13 @@ CLIENT_LAN_IP="192.168.100.10"
 ROUTER_LAN_IP="192.168.100.1"
 KEYSTONECTL="/src/target/debug/keystonectl"
 DAEMON_BIN="/src/target/debug/keystone-daemon"
+# Password of the throwaway administrator created in the test VM.
+TEST_PASSWORD="keystone-vm-test-password"
 
 # Options
 SKIP_BUILD=false
 SKIP_PROVISION=false
+PACKAGE=""
 KEEP_VMS=false
 
 # Parse arguments
@@ -52,13 +55,19 @@ while [[ $# -gt 0 ]]; do
             KEEP_VMS=true
             shift
             ;;
+        --package)
+            PACKAGE="$(realpath "$2")"
+            shift 2
+            ;;
         -h|--help)
-            echo "Usage: $0 [--skip-build] [--skip-provision] [--keep-vms]"
+            echo "Usage: $0 [--skip-build] [--skip-provision] [--keep-vms] [--package FILE]"
             echo ""
             echo "Options:"
             echo "  --skip-build      Skip cargo build (use existing binaries)"
             echo "  --skip-provision  Skip VM provisioning (VMs must be running)"
             echo "  --keep-vms        Don't destroy VMs after test"
+            echo "  --package FILE    Install this keystone-router package and run the daemon"
+            echo "                    under its systemd unit instead of a debug build"
             exit 0
             ;;
         *)
@@ -254,12 +263,30 @@ fi
 router_ssh_sudo "ip link set eth1 up" || true
 log_success "Router LAN interface configured"
 
-# Build keystone
-if [[ "$SKIP_BUILD" == "false" ]]; then
+# With --package the test runs the shipped binaries under the shipped units, so
+# it also covers their sandboxing.
+if [[ -n "$PACKAGE" ]]; then
+    log_step "Step 3: Installing $(basename "$PACKAGE")"
+    KEYSTONECTL="/usr/bin/keystonectl"
+    vagrant upload "$PACKAGE" /tmp/keystone-router.pkg.tar.zst router >/dev/null
+    router_ssh_sudo "pacman -U --noconfirm /tmp/keystone-router.pkg.tar.zst" | tail -3
+    # tmpfiles skips paths owned by packages installed after it ran (caddy).
+    router_ssh_sudo "systemd-tmpfiles --create keystone.conf" >/dev/null || true
+    log_success "Package installed"
+elif [[ "$SKIP_BUILD" == "false" ]]; then
     log_step "Step 3: Building Keystone"
-    
-    log_info "Building keystone-daemon and keystonectl on router VM..."
-    router_ssh "cd /src && cargo build -p keystone-daemon -p keystonectl 2>&1" | tail -5
+
+    # Build on the host: the VM has neither the toolchain pinned in
+    # rust-toolchain.toml nor the memory for a comfortable build. Both run a
+    # current Arch, so the binaries share a glibc.
+    log_info "Building keystone-daemon and keystonectl on the host..."
+    cargo build -p keystone-daemon -p keystonectl 2>&1 | tail -3
+    TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+    router_ssh "mkdir -p /src/target/debug"
+    for bin in keystone-daemon keystonectl; do
+        vagrant upload "$TARGET_DIR/debug/$bin" "/src/target/debug/$bin" router >/dev/null
+    done
+    router_ssh "chmod 755 $DAEMON_BIN $KEYSTONECTL"
     log_success "Build complete"
 else
     log_info "Skipping build (--skip-build)"
@@ -276,23 +303,35 @@ log_step "Step 4: Starting Keystone Daemon"
 
 # Stop any existing daemon
 log_info "Stopping any existing daemon..."
-router_ssh_sudo "pkill -f keystone-daemon" || true
+router_ssh_sudo "systemctl stop keystone-daemon.service 2>/dev/null; pkill -f keystone-daemon" || true
 sleep 1
 
 # Clean up old log file (may be owned by different user)
 router_ssh_sudo "rm -f /tmp/keystone-daemon.log" || true
 
-# Start daemon in background
-# Use 'sh -c' with proper detachment to avoid SSH waiting for the process
-log_info "Starting keystone daemon..."
-vagrant ssh router -c "sudo sh -c 'nohup $DAEMON_BIN > /tmp/keystone-daemon.log 2>&1 &'" >/dev/null 2>&1
-sleep 3
+if [[ -n "$PACKAGE" ]]; then
+    log_info "Starting keystone-daemon.service..."
+    router_ssh_sudo "systemctl enable keystone-daemon.service keystone-web-ui.service" >/dev/null 2>&1 || true
+    router_ssh_sudo "systemctl restart keystone-daemon.service keystone-web-ui.service" || true
+    sleep 3
+    if ! router_ssh_sudo_check "systemctl is-active --quiet keystone-daemon.service"; then
+        log_error "Daemon failed to start. Logs:"
+        router_ssh_sudo "journalctl -u keystone-daemon -b --no-pager -n 50" || true
+        exit 1
+    fi
+else
+    # Start daemon in background
+    # Use 'sh -c' with proper detachment to avoid SSH waiting for the process
+    log_info "Starting keystone daemon..."
+    vagrant ssh router -c "sudo sh -c 'nohup $DAEMON_BIN > /tmp/keystone-daemon.log 2>&1 &'" >/dev/null 2>&1
+    sleep 3
 
-# Verify daemon is running
-if ! router_ssh_check "pgrep -f keystone-daemon"; then
-    log_error "Daemon failed to start. Logs:"
-    router_ssh_sudo "cat /tmp/keystone-daemon.log" || true
-    exit 1
+    # Verify daemon is running
+    if ! router_ssh_check "pgrep -f keystone-daemon"; then
+        log_error "Daemon failed to start. Logs:"
+        router_ssh_sudo "cat /tmp/keystone-daemon.log" || true
+        exit 1
+    fi
 fi
 
 # Wait for socket + health endpoint (daemon can be alive but not ready yet)
@@ -301,9 +340,16 @@ wait_for "Daemon health endpoint" "router_ssh_check 'sudo $KEYSTONECTL health --
 
 log_success "Daemon started"
 
-# Login to get token
+# Create the first administrator (a no-op refusal once one exists), then log in.
+# bootstrap-admin reads the password from a terminal, so give it one.
+log_info "Creating the test administrator..."
+router_ssh "printf '%s\n%s\n' '$TEST_PASSWORD' '$TEST_PASSWORD' | sudo script -qec '$KEYSTONECTL bootstrap-admin' /dev/null" >/dev/null || true
+
 log_info "Logging in to keystone..."
-router_ssh_sudo "$KEYSTONECTL login -u admin -p admin" >/dev/null
+if ! router_ssh_sudo "$KEYSTONECTL login -u admin -p '$TEST_PASSWORD'" | grep -q "Token saved"; then
+    log_error "Login failed. If this VM has an older administrator, rebuild it (just vagrant-rebuild)."
+    exit 1
+fi
 log_success "Logged in"
 
 # Mark setup as complete (required before firewall/dnsmasq endpoints are available)

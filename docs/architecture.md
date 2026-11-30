@@ -49,7 +49,8 @@ Keystone owns its own nftables tables (`keystone` for filtering, `keystone_nat` 
 ```text
 core/src/        shared models: interfaces, firewall, dnsmasq, SQM, UPnP, Blocky, wireless, changes, API types
 daemon/src/      one module per managed service (firewall/, dnsmasq/, caddy/, blocky/, sqm/, …),
-                 plus auth, db/, snapshots, rollback, networkd, diagnostics and capture
+                 plus auth and session (login), interfaces, users, dashboard, db/, snapshots,
+                 rollback, networkd, diagnostics and capture; main.rs builds the router
 daemon/migrations/   sqlx migrations, applied automatically on start
 web-ui/src/      pages/ (one per screen), components/, api/ client; Trunk builds it to web-ui/dist
 ctl/src/         clap command definitions, handlers, setup wizard, banner, shell completions

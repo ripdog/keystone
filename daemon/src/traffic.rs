@@ -98,7 +98,7 @@ pub fn start() -> TrafficSnapshot {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
-            match super::read_interface_counters() {
+            match crate::dashboard::read_interface_counters() {
                 Ok(counters) => {
                     *output.write().await = sampler.update(counters, now, timestamp_ms);
                 }

@@ -568,16 +568,7 @@ mod tests {
         let db = crate::db::Database::new_in_memory().await.unwrap();
         let hash = AuthManager::hash_password(password).unwrap();
         db.create_user("admin", None, &hash).await.unwrap();
-        let networkd = Arc::new(crate::networkd::NetworkdApplyManager::system());
-        let firewall = Arc::new(crate::firewall::FirewallApplyManager::new(
-            Arc::new(db.clone()),
-            networkd,
-        ));
-        Arc::new(AppState::new(
-            Arc::new(AuthManager::new(&[7; 32])),
-            db,
-            firewall,
-        ))
+        AppState::for_tests(db).await
     }
 
     async fn try_login(state: &Arc<AppState>, username: &str, password: &str) -> LoginResponse {

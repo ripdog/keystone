@@ -9,8 +9,8 @@ use axum::{
     routing::{get, post},
 };
 use keystone_core::{
-    InterfaceRole, WizardAdvanceResponse, WizardSaveInterfacesResponse, WizardSkipResponse,
-    WizardState, WizardStateResponse, WizardStep,
+    FirewallZone, InterfaceConfig, InterfaceRole, WizardAdvanceResponse,
+    WizardSaveInterfacesResponse, WizardSkipResponse, WizardState, WizardStateResponse, WizardStep,
 };
 use tracing::{debug, info, warn};
 
@@ -90,20 +90,7 @@ async fn advance_wizard(
         WizardStep::InterfacesAssigned => {
             let interfaces = state.db.get_interface_configs().await?;
             let zones = state.db.get_firewall_zones().await?;
-            let has_wan = interfaces
-                .iter()
-                .any(|interface| interface.enabled && interface.role == InterfaceRole::WAN);
-            let has_lan = interfaces
-                .iter()
-                .any(|interface| interface.enabled && interface.role == InterfaceRole::LAN);
-            let wan_bound = zones
-                .iter()
-                .any(|zone| zone.is_wan && !zone.interfaces.is_empty());
-            let lan_bound = zones
-                .iter()
-                .any(|zone| !zone.is_wan && !zone.interfaces.is_empty());
-
-            if !(has_wan && has_lan && wan_bound && lan_bound) {
+            if !router_profile_active(&interfaces, &zones) {
                 return Ok(Json(WizardAdvanceResponse {
                     success: false,
                     message: "Activate the WAN/LAN router profile before continuing".to_string(),
@@ -131,6 +118,25 @@ async fn advance_wizard(
         message: format!("Advanced to step: {}", new_step.name()),
         new_step,
     }))
+}
+
+/// Whether the WAN/LAN router profile is in place: an enabled WAN and LAN
+/// interface, each with a firewall zone of its kind that has interfaces.
+fn router_profile_active(interfaces: &[InterfaceConfig], zones: &[FirewallZone]) -> bool {
+    let has_role = |role| {
+        interfaces
+            .iter()
+            .any(|interface| interface.enabled && interface.role == role)
+    };
+    let has_zone = |is_wan| {
+        zones
+            .iter()
+            .any(|zone| zone.is_wan == is_wan && !zone.interfaces.is_empty())
+    };
+    has_role(InterfaceRole::WAN)
+        && has_role(InterfaceRole::LAN)
+        && has_zone(true)
+        && has_zone(false)
 }
 
 /// POST /wizard/skip - Skip the wizard entirely.
@@ -192,4 +198,108 @@ async fn save_wizard_interfaces(
         message,
         apply_result: Some(apply_result),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use keystone_core::{WizardAdvanceRequest, WizardSkipRequest};
+
+    fn interface(name: &str, role: InterfaceRole, enabled: bool) -> InterfaceConfig {
+        InterfaceConfig {
+            name: name.to_string(),
+            role,
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    fn zone(name: &str, is_wan: bool, interfaces: &[&str]) -> FirewallZone {
+        FirewallZone {
+            name: name.to_string(),
+            is_wan,
+            interfaces: interfaces.iter().map(|i| i.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_router_profile_needs_both_roles_enabled_and_bound() {
+        let interfaces = [
+            interface("wan0", InterfaceRole::WAN, true),
+            interface("lan0", InterfaceRole::LAN, true),
+        ];
+        let zones = [zone("wan", true, &["wan0"]), zone("lan", false, &["lan0"])];
+        assert!(router_profile_active(&interfaces, &zones));
+
+        let lan_disabled = [
+            interface("wan0", InterfaceRole::WAN, true),
+            interface("lan0", InterfaceRole::LAN, false),
+        ];
+        assert!(!router_profile_active(&lan_disabled, &zones));
+
+        let unbound_lan = [zone("wan", true, &["wan0"]), zone("lan", false, &[])];
+        assert!(!router_profile_active(&interfaces, &unbound_lan));
+
+        let no_wan_zone = [zone("lan", false, &["lan0"])];
+        assert!(!router_profile_active(&interfaces, &no_wan_zone));
+    }
+
+    async fn advance(state: &Arc<AppState>, step: WizardStep) -> WizardAdvanceResponse {
+        let request = WizardAdvanceRequest {
+            completing_step: step,
+        };
+        let Json(response) = advance_wizard(State(Arc::clone(state)), Json(request))
+            .await
+            .unwrap_or_else(|_| panic!("advance failed internally"));
+        response
+    }
+
+    #[tokio::test]
+    async fn steps_complete_only_in_order() {
+        let state = AppState::for_tests(Database::new_in_memory().await.unwrap()).await;
+        let skipped_ahead = advance(&state, WizardStep::SystemChecksCompleted).await;
+        assert!(!skipped_ahead.success);
+        assert_eq!(skipped_ahead.new_step, WizardStep::NotStarted);
+
+        let started = advance(&state, WizardStep::NotStarted).await;
+        assert!(started.success);
+        assert_eq!(started.new_step, WizardStep::PasswordChanged);
+        assert_eq!(
+            state.db.get_global_settings().await.unwrap().wizard_step,
+            WizardStep::PasswordChanged.as_u8()
+        );
+    }
+
+    #[tokio::test]
+    async fn interfaces_cannot_be_passed_without_the_router_profile() {
+        let state = AppState::for_tests(Database::new_in_memory().await.unwrap()).await;
+        state
+            .db
+            .set_wizard_step(WizardStep::InterfacesAssigned)
+            .await
+            .unwrap();
+        let response = advance(&state, WizardStep::InterfacesAssigned).await;
+        assert!(!response.success);
+        assert!(!state.db.get_global_settings().await.unwrap().setup_complete);
+    }
+
+    #[tokio::test]
+    async fn skipping_needs_confirmation_and_then_completes_setup() {
+        let state = AppState::for_tests(Database::new_in_memory().await.unwrap()).await;
+        let skip = |confirm_skip| {
+            skip_wizard(
+                State(Arc::clone(&state)),
+                Json(WizardSkipRequest { confirm_skip }),
+            )
+        };
+        let Json(unconfirmed) = skip(false).await.unwrap_or_else(|_| panic!("skip failed"));
+        assert!(!unconfirmed.success);
+        assert!(!state.db.get_global_settings().await.unwrap().setup_complete);
+
+        let Json(confirmed) = skip(true).await.unwrap_or_else(|_| panic!("skip failed"));
+        assert!(confirmed.success);
+        assert!(state.db.get_global_settings().await.unwrap().setup_complete);
+    }
 }

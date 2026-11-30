@@ -95,3 +95,46 @@ impl<'a> SettingsDb<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::db::Database;
+    use keystone_core::{GlobalSettings, LogLevel, WizardStep};
+
+    #[tokio::test]
+    async fn global_settings_round_trip() {
+        let db = Database::new_in_memory().await.unwrap();
+        let settings = GlobalSettings {
+            config_changes_disabled: true,
+            setup_complete: false,
+            wizard_step: WizardStep::SystemChecksCompleted.as_u8(),
+            log_level: LogLevel::Debug,
+        };
+        db.save_global_settings(&settings).await.unwrap();
+        assert_eq!(db.get_global_settings().await.unwrap(), settings);
+    }
+
+    #[tokio::test]
+    async fn reaching_the_last_wizard_step_completes_setup() {
+        let db = Database::new_in_memory().await.unwrap();
+        db.set_wizard_step(WizardStep::InterfacesAssigned)
+            .await
+            .unwrap();
+        assert!(!db.get_global_settings().await.unwrap().setup_complete);
+
+        db.set_wizard_step(WizardStep::Complete).await.unwrap();
+        assert!(db.get_global_settings().await.unwrap().setup_complete);
+    }
+
+    #[tokio::test]
+    async fn marking_setup_complete_finishes_the_wizard() {
+        let db = Database::new_in_memory().await.unwrap();
+        db.mark_setup_complete().await.unwrap();
+        let settings = db.get_global_settings().await.unwrap();
+        assert!(settings.setup_complete);
+        assert_eq!(
+            WizardStep::from_u8(settings.wizard_step),
+            WizardStep::Complete
+        );
+    }
+}

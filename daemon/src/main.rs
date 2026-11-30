@@ -114,6 +114,24 @@ impl AppState {
     }
 }
 
+#[cfg(test)]
+impl AppState {
+    /// State over `db` with a fixed signing key and no system access beyond
+    /// what the background samplers read.
+    pub(crate) async fn for_tests(db: Database) -> Arc<Self> {
+        let networkd = Arc::new(networkd::NetworkdApplyManager::system());
+        let firewall = Arc::new(firewall::FirewallApplyManager::new(
+            Arc::new(db.clone()),
+            networkd,
+        ));
+        Arc::new(AppState::new(
+            Arc::new(AuthManager::new(&[7; 32])),
+            db,
+            firewall,
+        ))
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     log_level::init();

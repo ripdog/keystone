@@ -243,7 +243,11 @@ async fn run() -> Result<()> {
                         .context("Failed to read password")?
                 }
             };
-            let request = LoginRequest { username, password };
+            let request = LoginRequest {
+                username,
+                password,
+                use_cookie: false,
+            };
             let response: LoginResponse = client.call::<Login>(&request, None).await?;
             output(cli.json, &response, pretty::login);
             if !response.success {

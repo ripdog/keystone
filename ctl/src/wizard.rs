@@ -226,6 +226,7 @@ async fn login_step(client: &DaemonClient) -> Result<String> {
         let request = LoginRequest {
             username: username.clone(),
             password,
+            use_cookie: false,
         };
 
         match client.call::<Login>(&request, None).await {

@@ -61,6 +61,19 @@ pub fn render_path(template: &str, params: &[(&str, &str)]) -> String {
     path
 }
 
+/// Header the web UI proxy sets to the address of the browser that sent a
+/// request. The proxy always replaces any copy the browser sent. The daemon can
+/// trust it because only root and the web UI's group can reach its socket.
+pub const CLIENT_IP_HEADER: &str = "x-keystone-client-ip";
+
+/// Cookie holding a web UI session token. It is HttpOnly, so page scripts
+/// never see the token.
+pub const SESSION_COOKIE: &str = "keystone_session";
+
+/// Header carrying the request token of a cookie session. A cookie session is
+/// accepted only with it.
+pub const REQUEST_TOKEN_HEADER: &str = "x-keystone-request-token";
+
 macro_rules! endpoints {
     ($($(#[$doc:meta])* $name:ident: $method:ident $path:literal, $req:ty => $res:ty;)*) => {
         $(

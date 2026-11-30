@@ -8,7 +8,7 @@
 //! request type and response type always match the daemon's route. There are
 //! deliberately no helpers that accept an arbitrary `Serialize` body.
 
-use keystone_core::api::{Endpoint, HttpMethod, render_path};
+use keystone_core::api::{Endpoint, HttpMethod, REQUEST_TOKEN_HEADER, render_path};
 use serde::de::DeserializeOwned;
 
 /// Prefix the web UI proxy uses for daemon routes.
@@ -23,12 +23,14 @@ fn builder(method: HttpMethod, url: &str) -> gloo_net::http::RequestBuilder {
     }
 }
 
+/// Attach the session's request token. The browser adds the HttpOnly session
+/// cookie itself; the daemon accepts the cookie only with this token.
 fn authorize(
     request: gloo_net::http::RequestBuilder,
     token: Option<&str>,
 ) -> gloo_net::http::RequestBuilder {
     match token {
-        Some(token) => request.header("Authorization", &format!("Bearer {}", token)),
+        Some(token) => request.header(REQUEST_TOKEN_HEADER, token),
         None => request,
     }
 }

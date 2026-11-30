@@ -9,10 +9,12 @@ use argon2::{
 };
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use keystone_core::Claims;
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, warn};
 
-const TOKEN_EXPIRY_HOURS: u64 = 24;
+/// How long a session token is valid.
+pub const TOKEN_LIFETIME_SECS: u64 = 24 * 3600;
 
 pub struct AuthManager {
     /// The key used to sign JWTs, loaded from database
@@ -43,7 +45,10 @@ impl AuthManager {
         Ok(hash)
     }
 
-    /// Verify password against hash and generate JWT token on success
+    /// Check a password against its stored hash. Returns a session token when
+    /// it matches and `None` when it does not; errors are internal faults (an
+    /// unreadable stored hash, a token that cannot be signed). A cookie
+    /// session's token is bound to its `request_token`.
     pub fn verify_and_login(
         &self,
         username: &str,
@@ -51,41 +56,50 @@ impl AuthManager {
         version: i64,
         input_pass: &str,
         stored_hash: &str,
-    ) -> Result<String> {
-        debug!("Attempting login for user: {}", username);
+        request_token: Option<String>,
+    ) -> Result<Option<String>> {
+        debug!("Attempting login for user: {:?}", username);
 
         let parsed_hash = PasswordHash::new(stored_hash)
             .map_err(|e| anyhow::anyhow!("Failed to parse stored password hash: {}", e))?;
 
-        // Check password against Argon2 hash
         if Argon2::default()
             .verify_password(input_pass.as_bytes(), &parsed_hash)
-            .is_ok()
+            .is_err()
         {
-            info!("Login successful for user: {}", username);
-
-            // Calculate expiration time
-            let exp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-                + (TOKEN_EXPIRY_HOURS * 3600);
-
-            let claims = Claims {
-                sub: username.to_string(),
-                exp,
-                uid,
-                version,
-            };
-
-            let token = encode(&Header::default(), &claims, &self.signing_key)
-                .context("Failed to generate JWT token")?;
-
-            return Ok(token);
+            return Ok(None);
         }
 
-        warn!("Login failed for user {}: invalid password", username);
-        anyhow::bail!("Invalid password")
+        let exp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + TOKEN_LIFETIME_SECS;
+
+        let claims = Claims {
+            sub: username.to_string(),
+            exp,
+            uid,
+            version,
+            request_token,
+        };
+
+        let token = encode(&Header::default(), &claims, &self.signing_key)
+            .context("Failed to generate JWT token")?;
+        Ok(Some(token))
+    }
+
+    /// Spend the same Argon2 work as checking a real password, so a login for
+    /// an unknown username takes as long to refuse as a wrong password and
+    /// does not reveal which usernames exist.
+    pub fn verify_unknown_user(input_pass: &str) {
+        static DUMMY_HASH: LazyLock<Option<String>> =
+            LazyLock::new(|| AuthManager::hash_password("keystone: no such user").ok());
+        if let Some(hash) = DUMMY_HASH.as_deref()
+            && let Ok(parsed) = PasswordHash::new(hash)
+        {
+            let _ = Argon2::default().verify_password(input_pass.as_bytes(), &parsed);
+        }
     }
 
     /// Verify a JWT token's validity
@@ -118,8 +132,8 @@ mod tests {
         let key_bytes = vec![0u8; 32];
         let auth = AuthManager::new(&key_bytes);
 
-        let token = auth.verify_and_login("testuser", 1, 0, password, &hash);
-        assert!(token.is_ok());
+        let token = auth.verify_and_login("testuser", 1, 0, password, &hash, None);
+        assert!(token.unwrap().is_some());
     }
 
     #[test]
@@ -130,8 +144,8 @@ mod tests {
         let key_bytes = vec![0u8; 32];
         let auth = AuthManager::new(&key_bytes);
 
-        let token = auth.verify_and_login("testuser", 1, 0, "wrong_password", &hash);
-        assert!(token.is_err());
+        let token = auth.verify_and_login("testuser", 1, 0, "wrong_password", &hash, None);
+        assert!(token.unwrap().is_none());
     }
 
     #[test]
@@ -143,7 +157,8 @@ mod tests {
         let auth = AuthManager::new(&key_bytes);
 
         let token = auth
-            .verify_and_login("testuser", 1, 0, password, &hash)
+            .verify_and_login("testuser", 1, 0, password, &hash, None)
+            .unwrap()
             .unwrap();
         assert!(auth.verify(&token));
     }
@@ -154,5 +169,14 @@ mod tests {
         let auth = AuthManager::new(&key_bytes);
 
         assert!(!auth.verify("invalid.token.here"));
+    }
+
+    #[test]
+    fn unparseable_stored_hash_is_an_error_not_a_wrong_password() {
+        let auth = AuthManager::new(&[0u8; 32]);
+        assert!(
+            auth.verify_and_login("u", 1, 0, "pw", "not-a-hash", None)
+                .is_err()
+        );
     }
 }

@@ -3,6 +3,8 @@
 //! needs no network access and is reachable only from LAN addresses.
 
 #[cfg(feature = "server")]
+use axum::extract::ConnectInfo;
+#[cfg(feature = "server")]
 use axum::{
     Router,
     body::Body,
@@ -15,6 +17,8 @@ use axum::{
 use http_body_util::BodyExt;
 #[cfg(feature = "server")]
 use hyper_util::rt::TokioIo;
+#[cfg(feature = "server")]
+use keystone_core::api::CLIENT_IP_HEADER;
 #[cfg(feature = "server")]
 use std::{
     collections::{HashMap, HashSet},
@@ -101,7 +105,8 @@ async fn main() -> anyhow::Result<()> {
                 Ok(listener) => {
                     let router = app.clone();
                     let handle = tokio::spawn(async move {
-                        if let Err(err) = axum::serve(listener, router).await {
+                        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+                        if let Err(err) = axum::serve(listener, service).await {
                             error!("HTTP server on {address} exited: {err}");
                         }
                     });
@@ -263,6 +268,25 @@ async fn health_check() -> impl IntoResponse {
     axum::Json(serde_json::json!({"status":"healthy", "service":"keystone-web-ui"}))
 }
 
+/// The browser's address. A request from loopback is usually Caddy proxying
+/// for a browser, so the last `X-Forwarded-For` hop, which Caddy itself
+/// appended, names the browser. Elsewhere the peer is the browser itself.
+#[cfg(feature = "server")]
+fn client_ip(peer: SocketAddr, headers: &axum::http::HeaderMap) -> IpAddr {
+    let peer = peer.ip();
+    if !peer.to_canonical().is_loopback() {
+        return peer;
+    }
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .next_back()
+        .and_then(|hop| hop.trim().parse::<IpAddr>().ok())
+        .unwrap_or(peer)
+}
+
 #[cfg(feature = "server")]
 async fn proxy_to_daemon(req: Request) -> Result<Response, StatusCode> {
     // Keep the query string: several daemon endpoints require it.
@@ -288,14 +312,22 @@ async fn proxy_to_daemon(req: Request) -> Result<Response, StatusCode> {
     });
 
     let (parts, body) = req.into_parts();
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(peer)| *peer);
     let mut builder = Request::builder()
         .method(parts.method)
         .uri(path)
         .version(parts.version);
     for (key, value) in &parts.headers {
-        if key != axum::http::header::HOST {
+        // The browser must not choose the address the daemon throttles by.
+        if key != axum::http::header::HOST && key != CLIENT_IP_HEADER {
             builder = builder.header(key, value);
         }
+    }
+    if let Some(client) = peer.map(|peer| client_ip(peer, &parts.headers)) {
+        builder = builder.header(CLIENT_IP_HEADER, client.to_string());
     }
     let new_req = builder
         .header("Host", "localhost")
@@ -451,5 +483,26 @@ mod tests {
         assert!(!bindings.contains(&"0.0.0.0:8080".parse().unwrap()));
         assert!(!bindings.contains(&"[::]:8080".parse().unwrap()));
         assert!(!bindings.contains(&"[fe80::1]:8080".parse().unwrap()));
+    }
+
+    #[test]
+    fn the_client_is_the_peer_unless_caddy_forwarded_it() {
+        use axum::http::{HeaderMap, HeaderValue};
+        let mut forwarded = HeaderMap::new();
+        forwarded.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, 192.168.1.50"),
+        );
+        let lan: SocketAddr = "192.168.1.20:51000".parse().unwrap();
+        let caddy: SocketAddr = "127.0.0.1:51000".parse().unwrap();
+
+        // A LAN browser cannot claim another address.
+        assert_eq!(client_ip(lan, &forwarded), lan.ip());
+        // Through Caddy, the hop Caddy appended names the browser.
+        assert_eq!(
+            client_ip(caddy, &forwarded),
+            "192.168.1.50".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(client_ip(caddy, &HeaderMap::new()), caddy.ip());
     }
 }

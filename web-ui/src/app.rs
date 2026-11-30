@@ -40,6 +40,7 @@ pub fn App() -> impl IntoView {
     let logout = Callback::new(move |()| {
         clear_stored_token();
         set_auth_token.set(None);
+        spawn_local(api::logout());
     });
 
     let on_unauthorized = Callback::new(move |()| {

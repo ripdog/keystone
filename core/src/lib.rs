@@ -3167,12 +3167,20 @@ pub struct LanBindAddressesResponse {
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    /// Keep the session in an HttpOnly cookie, out of reach of page scripts,
+    /// and answer with a request token instead (the web UI). Without it the
+    /// answer carries the session token itself, for keystonectl and scripts.
+    #[serde(default)]
+    pub use_cookie: bool,
 }
 
 /// Login response containing JWT token
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoginResponse {
     pub success: bool,
+    /// The session token, sent back as `Authorization: Bearer`; or, for a
+    /// cookie login, the request token sent back in
+    /// [`api::REQUEST_TOKEN_HEADER`] alongside the cookie.
     pub token: Option<String>,
     pub message: String,
 }
@@ -3184,6 +3192,11 @@ pub struct Claims {
     pub exp: u64,     // Expiration time (Unix timestamp)
     pub uid: i64,     // Immutable database user ID
     pub version: i64, // Invalidated on account modification
+    /// Set on cookie sessions: the token is accepted only with this value in
+    /// [`api::REQUEST_TOKEN_HEADER`], which another site cannot make the
+    /// browser send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_token: Option<String>,
 }
 
 /// User account

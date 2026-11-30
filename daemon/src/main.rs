@@ -29,6 +29,7 @@ mod mdns;
 mod networkd;
 mod notifications;
 mod rollback;
+mod session;
 mod snapshot_validation;
 mod snapshots;
 mod soho;
@@ -46,8 +47,8 @@ use auth::AuthManager;
 use axum::{
     Json, Router,
     extract::{Extension, State},
-    http::{Request, StatusCode},
-    middleware::{self, Next},
+    http::StatusCode,
+    middleware,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
@@ -61,18 +62,19 @@ use keystone_core::api::{
 use keystone_core::{
     ApplyConfigResponse, CheckCategory, CheckSeverity, CompleteSetupResponse, DashboardResponse,
     DeleteUserResponse, DeleteVlanResponse, GlobalSettingsResponse, InterfaceConfigResponse,
-    InterfaceConfigsResponse, InterfaceCounters, LoginResponse, ManagedInterfacesResponse,
-    RenewInterfaceResponse, SaveGlobalSettingsResponse, SaveInterfaceConfigResponse,
-    SaveManagedInterfacesResponse, SaveUserResponse, SaveVlanConfigResponse, SystemCheck,
-    SystemState, SystemStatusResponse, UsersResponse, VlanConfigResponse, VlanConfigsResponse,
+    InterfaceConfigsResponse, InterfaceCounters, ManagedInterfacesResponse, RenewInterfaceResponse,
+    SaveGlobalSettingsResponse, SaveInterfaceConfigResponse, SaveManagedInterfacesResponse,
+    SaveUserResponse, SaveVlanConfigResponse, SystemCheck, SystemState, SystemStatusResponse,
+    UsersResponse, VlanConfigResponse, VlanConfigsResponse,
 };
 use serde::Deserialize;
+use session::{auth_middleware, login, logout};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::net::UnixListener;
 use tower::ServiceExt;
 use tower_http::trace::TraceLayer;
-use tracing::{Instrument, debug, error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const DEV_HTTP_ADDR: &str = "127.0.0.1:3000";
 
@@ -90,8 +92,7 @@ struct AppState {
     traffic: traffic::TrafficSnapshot,
     client_traffic: client_traffic::ClientTrafficSnapshot,
     login_slots: Arc<tokio::sync::Semaphore>,
-    login_attempts:
-        Arc<tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, u32)>>>,
+    login_limiter: Arc<tokio::sync::Mutex<session::LoginLimiter>>,
 }
 
 impl AppState {
@@ -107,8 +108,8 @@ impl AppState {
             client_traffic: client_traffic::start(db.clone()),
             db,
             firewall_manager,
-            login_slots: Arc::new(tokio::sync::Semaphore::new(3)),
-            login_attempts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            login_slots: Arc::new(tokio::sync::Semaphore::new(session::LOGIN_SLOTS)),
+            login_limiter: Arc::new(tokio::sync::Mutex::new(session::LoginLimiter::new())),
         }
     }
 }
@@ -376,6 +377,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/health", get(health_check))
         .route(Login::PATH, post(login))
+        .route("/logout", post(logout))
         .route("/system-status", get(get_system_status))
         .route("/lan-bind-addresses", get(lan_bind_addresses))
         .merge(protected)
@@ -609,174 +611,6 @@ async fn get_system_status(
     }
 
     Ok(Json(response))
-}
-
-/// POST /login - Authenticate and receive JWT token
-async fn login(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<Req<Login>>,
-) -> Result<Json<Res<Login>>, AppError> {
-    info!("Login attempt for user: {}", request.username);
-
-    // Bound simultaneous expensive Argon2 verification and limit guesses per
-    // username. Fail without doing any password hashing after the limit.
-    let _slot = state
-        .login_slots
-        .acquire()
-        .await
-        .map_err(|_| anyhow::anyhow!("Login verification unavailable"))?;
-    {
-        let mut attempts = state.login_attempts.lock().await;
-        // Bound memory use under random-username attacks.
-        if attempts.len() >= 1024 && !attempts.contains_key(&request.username) {
-            attempts.retain(|_, (start, _)| start.elapsed().as_secs() < 60);
-            if attempts.len() >= 1024 {
-                return Ok(Json(LoginResponse {
-                    success: false,
-                    token: None,
-                    message: "Login capacity exceeded. Try again shortly.".to_string(),
-                }));
-            }
-        }
-        let entry = attempts
-            .entry(request.username.clone())
-            .or_insert((std::time::Instant::now(), 0));
-        if entry.0.elapsed().as_secs() >= 60 {
-            *entry = (std::time::Instant::now(), 0);
-        }
-        if entry.1 >= 10 {
-            return Ok(Json(LoginResponse {
-                success: false,
-                token: None,
-                message: "Too many attempts. Try again later.".to_string(),
-            }));
-        }
-        entry.1 += 1;
-    }
-
-    // Look up user in database
-    let user = state.db.get_user_by_username(&request.username).await?;
-
-    match user {
-        Some(user) => {
-            match state.auth.verify_and_login(
-                &user.username,
-                user.id,
-                user.auth_version,
-                &request.password,
-                &user.password_hash,
-            ) {
-                Ok(token) => {
-                    state.login_attempts.lock().await.remove(&request.username);
-                    info!("Login successful for user: {}", request.username);
-                    Ok(Json(LoginResponse {
-                        success: true,
-                        token: Some(token),
-                        message: "Login successful".to_string(),
-                    }))
-                }
-                Err(e) => {
-                    warn!("Login failed for user {}: {}", request.username, e);
-                    Ok(Json(LoginResponse {
-                        success: false,
-                        token: None,
-                        message: "Invalid password".to_string(),
-                    }))
-                }
-            }
-        }
-        None => {
-            warn!("Login failed: user {} not found", request.username);
-            Ok(Json(LoginResponse {
-                success: false,
-                token: None,
-                message: "Invalid username or password".to_string(),
-            }))
-        }
-    }
-}
-
-/// Authentication middleware - validates JWT token in Authorization header
-fn is_blocked_before_setup(path: &str) -> bool {
-    let firewall_recovery_endpoint = matches!(
-        path,
-        "/firewall/confirm"
-            | "/firewall/rollback"
-            | "/firewall/status"
-            | "/networkd/confirm"
-            | "/networkd/rollback"
-            | "/networkd/status"
-    );
-
-    path == "/dashboard"
-        || path == "/clients"
-        || path == "/apply-networkd"
-        || path == "/apply-all"
-        || path == "/config-preview"
-        || (path.starts_with("/interfaces/")
-            && (path.ends_with("/renew")
-                || path.ends_with("/reconfigure")
-                || path.ends_with("/rename")
-                || path.ends_with("/convert-to-bridge")
-                || path.ends_with("/reset-dhcp")))
-        || (path.starts_with("/firewall/") && !firewall_recovery_endpoint)
-        || path.starts_with("/dnsmasq/")
-        || path.starts_with("/caddy/")
-        || path.starts_with("/systemd/")
-}
-
-async fn auth_middleware(
-    State(state): State<Arc<AppState>>,
-    mut request: Request<axum::body::Body>,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    let path = request.uri().path();
-
-    // Allow configuring the system before setup is complete, but block
-    // operational/read-heavy endpoints until /complete-setup succeeds.
-    //
-    // - Allowed pre-setup: wizard endpoints, user management (password change),
-    //   and all other config save endpoints.
-    // - Blocked pre-setup: dashboard/state reads and any endpoints that apply
-    //   configuration live.
-    let settings = state
-        .db
-        .get_global_settings()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    if !settings.setup_complete && is_blocked_before_setup(path) {
-        warn!("Rejected request before setup complete: {}", path);
-        // Use a status code that indicates "setup required".
-        return Err(StatusCode::PRECONDITION_REQUIRED);
-    }
-    let auth_header = request
-        .headers()
-        .get("Authorization")
-        .and_then(|h| h.to_str().ok());
-
-    if let Some(auth_value) = auth_header
-        && let Some(token) = auth_value.strip_prefix("Bearer ")
-        && let Some(claims) = state.auth.decode_claims(token)
-    {
-        let revision = state
-            .db
-            .get_auth_revision(claims.uid)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if let Some((username, version)) = revision
-            && username == claims.sub
-            && version == claims.version
-        {
-            // Every line the handler logs names the caller.
-            let span = tracing::info_span!("user", name = %claims.sub);
-            request.extensions_mut().insert(Actor(claims.sub));
-            return Ok(next.run(request).instrument(span).await);
-        }
-    }
-
-    warn!("Unauthorized request - invalid or missing token");
-    Err(StatusCode::UNAUTHORIZED)
 }
 
 /// GET /state - Retrieve current system state
@@ -1998,7 +1832,6 @@ mod tests {
         assert!(!names.contains("br-off") && !names.contains("lan1"));
     }
 
-    use super::is_blocked_before_setup;
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -2142,27 +1975,6 @@ mod tests {
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    #[test]
-    fn pre_setup_allows_firewall_recovery_but_not_mutation() {
-        assert!(!is_blocked_before_setup("/firewall/confirm"));
-        assert!(!is_blocked_before_setup("/firewall/rollback"));
-        assert!(!is_blocked_before_setup("/firewall/status"));
-        assert!(is_blocked_before_setup("/firewall/apply"));
-        assert!(is_blocked_before_setup("/firewall/zones"));
-    }
-
-    #[test]
-    fn pre_setup_allows_wizard_and_completion_endpoints() {
-        assert!(!is_blocked_before_setup("/wizard/interfaces"));
-        assert!(!is_blocked_before_setup("/complete-setup"));
-        assert!(!is_blocked_before_setup("/state"));
-        assert!(is_blocked_before_setup("/dashboard"));
-        assert!(is_blocked_before_setup("/clients"));
-        assert!(is_blocked_before_setup("/apply-all"));
-        assert!(is_blocked_before_setup("/interfaces/enp3s0/renew"));
-        assert!(is_blocked_before_setup("/interfaces/enp3s0/reconfigure"));
     }
 
     #[test]

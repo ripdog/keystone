@@ -20,15 +20,35 @@ Environment=KEYSTONE_DIST_DIR=/usr/share/keystone/dist
 # The web service discovers assigned LAN addresses from the daemon and binds
 # only those addresses and loopback. No wildcard listener override is allowed.
 
-# Security hardening
+# Security hardening. The web service only serves files, binds unprivileged
+# TCP ports and talks to the daemon's socket, so it gets no capabilities and
+# the tightest sandbox systemd offers short of a network allow-list (it must
+# answer any LAN client).
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectHome=yes
 ProtectSystem=strict
 PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
 NoNewPrivileges=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
 RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
 
 # Allow reading from socket
 ReadOnlyPaths=/run/keystone

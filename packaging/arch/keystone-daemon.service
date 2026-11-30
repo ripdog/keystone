@@ -39,14 +39,16 @@ ConfigurationDirectoryMode=0755
 # reach networkd and systemd over their sockets and need no filesystem write
 # access. A unit test keeps these capabilities in place.
 # CAP_SETUID/SETGID let Caddy validation drop to the caddy service identity.
+# CAP_CHOWN gives the socket to the web UI's group. Nothing needs CAP_SYS_ADMIN
+# (namespaces, mounts, hostname): it is deliberately absent.
 # Packet capture (capture/mod.rs) uses CAP_NET_RAW for tcpdump's raw socket, and
 # CAP_SETUID/SETGID so setpriv can start the packet decoder as nobody. The
 # capture file goes in /run/keystone/capture, under RuntimeDirectory= below. A
 # unit test keeps these in place.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_ADMIN CAP_CHOWN CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN CAP_SETUID CAP_SETGID
 # Both capabilities must also be ambient: subprocesses otherwise lose
 # CAP_SETUID during Caddy's setgid/setgroups/setuid sequence.
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_ADMIN CAP_CHOWN CAP_SETUID CAP_SETGID
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN CAP_SETUID CAP_SETGID
 
 # Filesystem restrictions
 # Read-only (not hidden) so SSH lockout validation can see ~/.ssh/authorized_keys.
@@ -99,7 +101,20 @@ ProtectKernelTunables=no
 # are loaded at boot by keystone-modules.conf, not by this daemon.
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+ProtectKernelLogs=yes
 RestrictSUIDSGID=yes
+# No subprocess creates namespaces; tests that need one run outside the unit.
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# The daemon and every tool it runs (nft, ip, tc, conntrack, tcpdump, setpriv,
+# caddy, dnsmasq, sshd -t, systemctl, networkctl, journalctl, ping) stay within
+# the system-service set. A call outside it fails with EPERM rather than
+# killing the process. No RestrictAddressFamilies=: netlink, packet and raw
+# sockets are all needed.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 
 # Logging
 StandardOutput=journal

@@ -8,6 +8,7 @@ All notable changes to Keystone are recorded here. The format follows [Keep a Ch
 - Login no longer reveals which usernames exist: an unknown username gets the same answer as a wrong password, after the same password-hashing work.
 - Failed logins are throttled per client (an IPv4 address or IPv6 /64) and per account on that client, instead of per username alone, so a guesser on one machine can no longer lock the administrator out everywhere.
 - The web UI's session token is kept in an `HttpOnly`, `SameSite=Strict` cookie that page scripts cannot read. The page holds only a request token that must accompany the cookie. Browsers signed in with an earlier version are asked to sign in again. keystonectl is unaffected.
+- The daemon's service unit no longer grants `CAP_SYS_ADMIN`, and both service units gain a system-call filter, namespace and realtime restrictions and personality locking. The web UI's unit drops every capability and hides other processes.
 
 ## [0.5.4] - 2026-11-29
 

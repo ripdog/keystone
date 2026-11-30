@@ -218,6 +218,16 @@ async fn main() -> anyhow::Result<()> {
     firewall_apply_manager.init().await?;
     info!("Firewall apply manager initialized");
 
+    // An interface rename whose apply was resolved, or never made, while the
+    // daemon was down: undo it unless it was confirmed. A rename still
+    // awaiting confirmation is undone by its rollback, if it comes to that.
+    if apply::pending_confirmation(&firewall_apply_manager)
+        .await
+        .is_none()
+    {
+        interface_rename::settle_after_restart(&db).await;
+    }
+
     // Reconcile configuration snapshots with the apply sessions restored above.
     // Snapshot bookkeeping must never stop the daemon from starting.
     let mut live_sessions = Vec::new();

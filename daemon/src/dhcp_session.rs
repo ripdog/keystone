@@ -52,7 +52,7 @@ pub async fn bounce_link(name: &str) -> Result<()> {
 }
 
 /// What a DHCPRELEASE needs to know about the current lease.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LeaseInfo {
     pub address: Ipv4Addr,
     pub server: Ipv4Addr,
@@ -215,6 +215,12 @@ pub fn release_lease(name: &str, lease: &LeaseInfo) -> Result<()> {
 /// Whether a reset or rename currently has a DHCP link down or about to be.
 pub fn reset_in_progress() -> bool {
     RESET_LOCK.try_lock().is_err()
+}
+
+/// Wait for the right to take a DHCP link down, for work that must not be
+/// refused, such as undoing a rolled back rename.
+pub async fn lock_reset() -> tokio::sync::MutexGuard<'static, ()> {
+    RESET_LOCK.lock().await
 }
 
 /// Claim the right to take a DHCP link down; held for the whole operation.

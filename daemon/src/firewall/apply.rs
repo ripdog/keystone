@@ -243,6 +243,8 @@ impl FirewallApplyManager {
             parts.push("Firewall configuration confirmed and saved.");
         }
         if !parts.is_empty() {
+            // A rename confirmed with this apply stands for good.
+            crate::interface_rename::forget_pending_rename(&self.db).await;
             snapshots::settle_session(&self.db, session_id, SnapshotStatus::Active).await;
         }
         Ok(FirewallConfirmResponse {
@@ -727,5 +729,19 @@ mod tests {
         let now = current_unix_time();
         // Should be after 2024-01-01
         assert!(now > 1704067200);
+    }
+
+    #[tokio::test]
+    async fn confirming_an_apply_keeps_a_rename_made_with_it() {
+        let db = Arc::new(Database::new_in_memory().await.unwrap());
+        let networkd = Arc::new(crate::networkd::NetworkdApplyManager::system());
+        let firewall = FirewallApplyManager::new(db.clone(), networkd);
+        firewall.seed_pending_for_test("live", u64::MAX / 2).await;
+        db.save_pending_rename("record").await.unwrap();
+
+        assert!(!firewall.confirm("wrong").await.unwrap().success);
+        assert!(db.get_pending_rename().await.unwrap().is_some());
+        assert!(firewall.confirm("live").await.unwrap().success);
+        assert_eq!(db.get_pending_rename().await.unwrap(), None);
     }
 }

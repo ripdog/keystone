@@ -23,6 +23,37 @@ const RENAME_STATEMENTS: &[&str] = &[
 ];
 
 impl Database {
+    /// Store the undo record of a rename that awaits confirmation, replacing
+    /// any earlier one.
+    pub async fn save_pending_rename(&self, record: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO pending_interface_rename (id, record) VALUES (1, ?)
+             ON CONFLICT(id) DO UPDATE SET record = excluded.record,
+                 created_at = strftime('%s', 'now')",
+        )
+        .bind(record)
+        .execute(&self.pool)
+        .await
+        .context("Failed to save the pending interface rename")?;
+        Ok(())
+    }
+
+    /// The undo record of a rename that awaits confirmation, if any.
+    pub async fn get_pending_rename(&self) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT record FROM pending_interface_rename WHERE id = 1")
+            .fetch_optional(&self.pool)
+            .await
+            .context("Failed to read the pending interface rename")
+    }
+
+    pub async fn clear_pending_rename(&self) -> Result<()> {
+        sqlx::query("DELETE FROM pending_interface_rename")
+            .execute(&self.pool)
+            .await
+            .context("Failed to clear the pending interface rename")?;
+        Ok(())
+    }
+
     /// Point every reference to interface `old` at `new`, in one transaction.
     ///
     /// Callers check that `new` is free first. Bridge membership is a JSON
@@ -197,5 +228,21 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn the_pending_rename_record_is_replaced_and_cleared() {
+        let db = Database::new_in_memory().await.unwrap();
+        assert_eq!(db.get_pending_rename().await.unwrap(), None);
+        db.save_pending_rename("first").await.unwrap();
+        db.save_pending_rename("second").await.unwrap();
+        assert_eq!(
+            db.get_pending_rename().await.unwrap().as_deref(),
+            Some("second")
+        );
+        db.clear_pending_rename().await.unwrap();
+        assert_eq!(db.get_pending_rename().await.unwrap(), None);
+        // Clearing when nothing is stored is not an error.
+        db.clear_pending_rename().await.unwrap();
     }
 }

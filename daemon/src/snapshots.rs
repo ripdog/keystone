@@ -127,6 +127,9 @@ pub const NON_CONFIG_TABLES: &[&str] = &[
     // Access point configuration last applied. Runtime state: apply uses it to
     // stop an access point whose interface was changed.
     "wireless_applied",
+    // How to undo an interface rename that awaits confirmation. Runtime state
+    // of the live device, like firewall_rollback_state.
+    "pending_interface_rename",
 ];
 
 /// Tables that an earlier migration created and a later migration drops. A

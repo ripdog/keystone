@@ -10,6 +10,9 @@
 //! rollback timer (including mDNS, which the network apply configures) are
 //! applied again from it.
 //!
+//! An interface rename is undone too, before anything else, because the
+//! rolled back configuration names the interface by its old name.
+//!
 //! The configuration that is replaced is kept as a `pre_restore` snapshot, so
 //! the rejected edits can still be brought back from the history page.
 
@@ -24,6 +27,9 @@ use crate::{blocky, caddy, dnsmasq, mdns, notifications, sqm, upnp, wireless};
 /// Settle the snapshot of a rolled back apply session and undo its
 /// configuration. Failures are logged: the rollback itself already happened.
 pub async fn settle_rolled_back(db: &Database, session_id: &str) {
+    // A rename changed the live device, which no rolled back file restores.
+    // Undo it first, so the restored configuration finds its interface.
+    crate::interface_rename::undo_unconfirmed_rename(db).await;
     let components = match snapshots::session_components(db, session_id).await {
         Ok(components) => components,
         Err(error) => {

@@ -3,9 +3,15 @@
 //! The configuration is the source of truth, so a rename first changes it and
 //! the `.link` file that makes the name survive a reboot (both undoable), then
 //! renames the live device, and finally runs the regular unified apply so every
-//! service picks up the new name through its own, confirm-or-revert path. If
-//! the daemon stops half way, the `.link` file and the database already agree,
-//! and the device takes its new name at the next boot.
+//! service picks up the new name through its own, confirm-or-revert path.
+//!
+//! A networkd rollback restores the generated `.network` files but not the
+//! device name or the `.link` file, and a rolled back configuration refers to
+//! the old name again. Left alone, that would leave the interface unconfigured
+//! under its new name. So while the apply awaits confirmation, a record of how
+//! to undo the rename is kept in the database, and a rollback renames the
+//! device back ([`undo_unconfirmed_rename`]). The record is written before the
+//! live rename, so a daemon that stops half way undoes it at the next start.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -14,14 +20,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use keystone_core::{BridgeConfig, InterfaceConfig, RenameInterfaceResponse, VlanConfig};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::apply;
 use crate::db::Database;
 use crate::dhcp_session;
 use crate::firewall::FirewallApplyManager;
-use crate::networkd::link;
+use crate::networkd::{self, link};
 use crate::sqm;
 use crate::status;
 
@@ -159,6 +166,188 @@ pub(crate) fn system_interface_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How to undo a rename whose apply awaits confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingRename {
+    pub old: String,
+    pub new: String,
+    pub link_change: link::LinkFileChange,
+    /// Whether the interface runs a DHCPv4 client, whose lease is released and
+    /// whose link stays down for a while before it asks for a new one.
+    pub dhcp: bool,
+    /// The lease before the rename, for when the current one cannot be read.
+    pub lease: Option<dhcp_session::LeaseInfo>,
+}
+
+async fn save_pending(db: &Database, record: &PendingRename) -> Result<()> {
+    let json = serde_json::to_string(record).context("Failed to encode the pending rename")?;
+    db.save_pending_rename(&json).await
+}
+
+async fn load_pending(db: &Database) -> Result<Option<PendingRename>> {
+    db.get_pending_rename()
+        .await?
+        .map(|json| serde_json::from_str(&json).context("Unreadable pending rename record"))
+        .transpose()
+}
+
+/// Forget the undo record because its apply was confirmed or never became
+/// pending. Failures are logged: the rename itself stands either way.
+pub async fn forget_pending_rename(db: &Database) {
+    if let Err(error) = db.clear_pending_rename().await {
+        warn!("Could not clear the pending interface rename: {error:#}");
+    }
+}
+
+/// What undoing a rename has to do to the live device.
+#[derive(Debug, PartialEq, Eq)]
+enum KernelUndo {
+    /// The device still has the new name.
+    RenameBack,
+    /// The device already has the old name: the live rename never happened,
+    /// or it was undone already.
+    AlreadyOld,
+    /// Neither name is present, for example because the NIC was removed.
+    Missing,
+}
+
+fn kernel_undo(present: &[String], old: &str, new: &str) -> KernelUndo {
+    let has = |name: &str| present.iter().any(|present| present == name);
+    if has(old) {
+        KernelUndo::AlreadyOld
+    } else if has(new) {
+        KernelUndo::RenameBack
+    } else {
+        KernelUndo::Missing
+    }
+}
+
+/// Serialises undos: the networkd and firewall rollbacks of one apply can both
+/// ask for one at the same moment.
+static UNDO_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Undo the rename whose apply was rolled back, if there is one. Called for
+/// every rollback; without a record it does nothing, so repeating it is
+/// harmless. Failures are logged, and the record is cleared either way so a
+/// later, unrelated rollback does not act on it.
+pub async fn undo_unconfirmed_rename(db: &Database) {
+    let _guard = UNDO_LOCK.lock().await;
+    let record = match load_pending(db).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return,
+        Err(error) => {
+            error!("Could not read the pending interface rename: {error:#}");
+            forget_pending_rename(db).await;
+            return;
+        }
+    };
+    let (old, new) = (&record.old, &record.new);
+    warn!("The rename of {old} to {new} was not confirmed, renaming it back");
+    match undo(db, &record).await {
+        Ok(()) => info!("Renamed {new} back to {old} after the rollback"),
+        Err(error) => error!(
+            "Renaming {new} back to {old} after the rollback failed: {error:#}. Check the interface from the console"
+        ),
+    }
+    forget_pending_rename(db).await;
+}
+
+async fn undo(db: &Database, record: &PendingRename) -> Result<()> {
+    let (old, new) = (record.old.as_str(), record.new.as_str());
+    keystone_core::validation::interface_name(old).map_err(anyhow::Error::msg)?;
+    keystone_core::validation::interface_name(new).map_err(anyhow::Error::msg)?;
+    record.link_change.check_within(link::system_dir())?;
+
+    // The persistent name first, so the NIC keeps its old name at the next
+    // boot even if the rest fails.
+    record.link_change.clone().revert()?;
+
+    match kernel_undo(&system_interface_names(), old, new) {
+        KernelUndo::RenameBack => rename_back(db, record).await?,
+        KernelUndo::AlreadyOld => info!("{old} already has its old name"),
+        KernelUndo::Missing => {
+            warn!("Neither {old} nor {new} is present; only the configuration is restored")
+        }
+    }
+
+    // The configuration may already be back at its baseline, in which case
+    // nothing refers to the new name and this changes nothing.
+    db.rename_interface_references(new, old).await?;
+
+    // networkd picks the restored `.network` file up for the renamed device.
+    // A reload reconfigures only links whose files changed.
+    tokio::task::spawn_blocking(networkd::reload_networkd)
+        .await
+        .context("The networkd reload task failed")??;
+    Ok(())
+}
+
+/// Rename the live device back, releasing its DHCP lease first as the rename
+/// did.
+async fn rename_back(db: &Database, record: &PendingRename) -> Result<()> {
+    let (old, new) = (record.old.as_str(), record.new.as_str());
+    match sqm::load_sqm_config(db.pool()).await {
+        Ok(config) if config.interface == new || config.interface == old => {
+            if let Err(error) = sqm::release_interface(db, new).await {
+                warn!("Could not remove the shaper from {new}: {error:#}");
+            }
+        }
+        Ok(_) => {}
+        Err(error) => warn!("Could not read the SQM configuration: {error:#}"),
+    }
+    if !record.dhcp {
+        return rename_live(new, old, Duration::ZERO).await;
+    }
+
+    // Wait for, rather than refuse on, a reset in progress: the rename must
+    // be undone, and it must not overlap another link bounce.
+    let _reset_guard = dhcp_session::lock_reset().await;
+    let lease = match dhcp_session::read_lease(new).await {
+        Ok(Some(lease)) => Some(lease),
+        Ok(None) => record.lease.clone(),
+        Err(error) => {
+            warn!("Could not read the DHCP lease on {new}: {error:#}");
+            record.lease.clone()
+        }
+    };
+    if let Err(error) = dhcp_session::schedule_failsafes(&[new, old]).await {
+        warn!("Could not schedule the link-up failsafe: {error:#}");
+    }
+    if let Some(lease) = &lease
+        && let Err(error) = dhcp_session::release_lease(new, lease)
+    {
+        warn!("Could not release the DHCP lease on {new}: {error:#}");
+    }
+    let renamed = rename_live(new, old, dhcp_session::RESET_DOWN_TIME).await;
+    dhcp_session::cancel_failsafes(&[new, old]).await;
+    renamed
+}
+
+/// After a restart with nothing awaiting confirmation, settle a rename whose
+/// apply was resolved while the daemon was down. A confirmed apply leaves the
+/// `.network` file for the new name in place; a rolled back one restored the
+/// old files, and a rename interrupted before its apply wrote none.
+pub async fn settle_after_restart(db: &Database) {
+    let record = match load_pending(db).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return,
+        Err(error) => {
+            error!("Could not read the pending interface rename: {error:#}");
+            forget_pending_rename(db).await;
+            return;
+        }
+    };
+    if networkd::get_network_filepath(&record.new).exists() {
+        info!(
+            "The rename of {} to {} was confirmed while the daemon was down",
+            record.old, record.new
+        );
+        forget_pending_rename(db).await;
+    } else {
+        undo_unconfirmed_rename(db).await;
+    }
+}
+
 fn refusal(message: impl Into<String>) -> RenameInterfaceResponse {
     RenameInterfaceResponse {
         success: false,
@@ -229,10 +418,25 @@ pub async fn rename_interface(
     // Persistent name and configuration first: both can be undone, and the
     // pair is already consistent if the daemon stops before the live rename.
     let link_change = link::install(&mac, new).context("Failed to write the .link file")?;
-    if let Err(error) = db.rename_interface_references(old, new).await {
+    let record = PendingRename {
+        old: old.to_string(),
+        new: new.to_string(),
+        link_change: link_change.clone(),
+        dhcp,
+        lease: lease.clone(),
+    };
+    // The undo record goes in before anything else changes, so no rename is
+    // ever left that a rollback could not undo.
+    let prepared = async {
+        save_pending(db, &record).await?;
+        db.rename_interface_references(old, new).await
+    }
+    .await;
+    if let Err(error) = prepared {
         if let Err(revert) = link_change.revert() {
             warn!("Could not remove the .link file after a failed rename: {revert:#}");
         }
+        forget_pending_rename(db).await;
         return Err(error);
     }
 
@@ -259,6 +463,7 @@ pub async fn rename_interface(
         warn!("Renaming {old} to {new} failed, restoring the configuration: {error:#}");
         let restored = db.rename_interface_references(new, old).await;
         let unlinked = link_change.revert();
+        forget_pending_rename(db).await;
         return Ok(refusal(match (restored, unlinked) {
             (Ok(()), Ok(())) => format!("Could not rename {old}: {error:#}"),
             (restored, unlinked) => format!(
@@ -277,7 +482,16 @@ pub async fn rename_interface(
         dhcp_session::cancel_failsafes(&[old, new]).await;
     }
 
-    let applied = apply::apply_all(db, firewall_manager, None, actor).await?;
+    let applied = apply::apply_all(db, firewall_manager, None, actor).await;
+    // Only an apply that awaits confirmation can be rolled back; otherwise
+    // the rename stands, as the configuration now does.
+    if apply::pending_confirmation(firewall_manager)
+        .await
+        .is_none()
+    {
+        forget_pending_rename(db).await;
+    }
+    let applied = applied?;
     let released = if lease.is_some() {
         " Its DHCP lease was released first."
     } else {
@@ -349,6 +563,59 @@ mod tests {
         for name in ["off", "v6", "lan", "missing"] {
             assert!(!has_dhcpv4_client(&configs, name), "{name}");
         }
+    }
+
+    #[test]
+    fn undoing_renames_the_device_back_only_while_it_has_the_new_name() {
+        let present = strings(&["lo", "eth0", "lan1"]);
+        assert_eq!(
+            kernel_undo(&present, "eth1", "lan1"),
+            KernelUndo::RenameBack
+        );
+        assert_eq!(
+            kernel_undo(&present, "eth0", "wan0"),
+            KernelUndo::AlreadyOld
+        );
+        assert_eq!(kernel_undo(&present, "eth2", "lan2"), KernelUndo::Missing);
+    }
+
+    #[tokio::test]
+    async fn the_undo_record_survives_the_database() {
+        let db = Database::new_in_memory().await.unwrap();
+        let dir = std::env::temp_dir().join(format!("keystone-rename-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = PendingRename {
+            old: "eth0".into(),
+            new: "wan0".into(),
+            link_change: link::install_in(&dir, "2c:f0:5d:3b:62:1a", "wan0").unwrap(),
+            dhcp: true,
+            lease: Some(dhcp_session::LeaseInfo {
+                address: "100.64.1.2".parse().unwrap(),
+                server: "100.64.0.1".parse().unwrap(),
+                client_id: vec![1, 0x2c, 0xf0],
+            }),
+        };
+        save_pending(&db, &record).await.unwrap();
+        assert_eq!(load_pending(&db).await.unwrap(), Some(record));
+        forget_pending_rename(&db).await;
+        assert_eq!(load_pending(&db).await.unwrap(), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_record_is_dropped_without_touching_anything() {
+        let db = Database::new_in_memory().await.unwrap();
+        db.save_pending_rename("not a record").await.unwrap();
+        undo_unconfirmed_rename(&db).await;
+        assert_eq!(db.get_pending_rename().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn undoing_without_a_record_does_nothing() {
+        let db = Database::new_in_memory().await.unwrap();
+        undo_unconfirmed_rename(&db).await;
+        settle_after_restart(&db).await;
+        assert_eq!(db.get_pending_rename().await.unwrap(), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@ All notable changes to Keystone are recorded here. The format follows [Keep a Ch
 
 ### Fixed
 - Packet capture failed under the packaged service with `tcpdump: capng_change_id(): return -3`. The capturing tcpdump now runs as `nobody` with only `CAP_NET_RAW`, like the packet decoder.
+- An interface rename that was not confirmed left the LAN unreachable: the rollback restored the configuration for the old name while the device kept the new one. A rollback now renames the device back, removes its `.link` file and points the configuration at the old name again, releasing a DHCP lease first as the rename does. A rename interrupted by a restart is undone the same way.
 
 ### Security
 - Login no longer reveals which usernames exist: an unknown username gets the same answer as a wrong password, after the same password-hashing work.

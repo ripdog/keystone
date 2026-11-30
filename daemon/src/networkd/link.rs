@@ -3,13 +3,16 @@
 //! udev applies `.link` files when a device appears, so the name survives a
 //! reboot. The files match the NIC by its permanent hardware address and are
 //! named `10-keystone-<name>.link`, which sorts before the system's
-//! `99-default.link`. They are deliberately outside the `50-keystone-` set that
-//! a networkd apply rewrites and rolls back: a rename is not undone by an
-//! unconfirmed-change rollback, because the device itself keeps its new name.
+//! `99-default.link`. They are outside the `50-keystone-` set that a networkd
+//! apply rewrites and rolls back, because a rename also changes the live
+//! device. An unconfirmed rename is undone as a whole instead, by
+//! `interface_rename::undo_unconfirmed_rename`, which reverts the change
+//! recorded here.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
 use super::{NETWORKD_DIR, atomic_write};
 
@@ -39,14 +42,30 @@ pub fn generate_link_file(mac: &str, name: &str) -> String {
     )
 }
 
-/// What installing a link file changed, so a failed rename can undo it.
-#[derive(Debug)]
+/// What installing a link file changed, so a failed or rolled back rename can
+/// undo it. It is kept in the database while the rename awaits confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkFileChange {
     written: PathBuf,
     removed: Vec<(PathBuf, Vec<u8>)>,
 }
 
 impl LinkFileChange {
+    /// Check that every file this change touches is a Keystone `.link` file
+    /// directly in `dir`, so a stored change can only ever revert those.
+    pub fn check_within(&self, dir: &Path) -> Result<()> {
+        let paths = std::iter::once(&self.written).chain(self.removed.iter().map(|(path, _)| path));
+        for path in paths {
+            let owned = path.parent() == Some(dir)
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(LINK_PREFIX) && name.ends_with(".link"));
+            anyhow::ensure!(owned, "{path:?} is not a Keystone link file in {dir:?}");
+        }
+        Ok(())
+    }
+
     /// Put the directory back as it was before the install.
     pub fn revert(self) -> Result<()> {
         std::fs::remove_file(&self.written)
@@ -102,6 +121,11 @@ pub fn install_in(dir: &Path, mac: &str, name: &str) -> Result<LinkFileChange> {
         removed.push((written.clone(), previous));
     }
     Ok(LinkFileChange { written, removed })
+}
+
+/// The system directory Keystone's `.link` files live in.
+pub fn system_dir() -> &'static Path {
+    Path::new(NETWORKD_DIR)
 }
 
 /// Install the link file in the system's networkd directory.
@@ -185,6 +209,39 @@ mod tests {
         assert!(install_in(&dir, "nonsense", "wan0").is_err());
         assert!(install_in(&dir, "2c:f0:5d:3b:62:1a", "eth0").is_err());
         assert!(install_in(&dir, "2c:f0:5d:3b:62:1a", "wan0\nName=x").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stored_change_reverts_and_only_touches_keystone_link_files() {
+        let dir = temp_dir();
+        let mac = "2c:f0:5d:3b:62:1a";
+        install_in(&dir, mac, "wan0").unwrap();
+        let change = install_in(&dir, mac, "wan1").unwrap();
+
+        let stored: LinkFileChange =
+            serde_json::from_str(&serde_json::to_string(&change).unwrap()).unwrap();
+        assert_eq!(stored, change);
+        stored.check_within(&dir).unwrap();
+        stored.revert().unwrap();
+        assert!(dir.join(link_filename("wan0")).exists());
+        assert!(!dir.join(link_filename("wan1")).exists());
+
+        let elsewhere = LinkFileChange {
+            written: dir.join("50-keystone-wan0.network"),
+            removed: Vec::new(),
+        };
+        assert!(elsewhere.check_within(&dir).is_err());
+        let outside = LinkFileChange {
+            written: dir.join(link_filename("wan0")),
+            removed: vec![(PathBuf::from("/etc/10-keystone-x.link"), Vec::new())],
+        };
+        assert!(outside.check_within(&dir).is_err());
+        let climbing = LinkFileChange {
+            written: dir.join("..").join(link_filename("wan0")),
+            removed: Vec::new(),
+        };
+        assert!(climbing.check_within(&dir).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

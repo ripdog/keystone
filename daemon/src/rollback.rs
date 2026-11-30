@@ -30,20 +30,39 @@ pub async fn settle_rolled_back(db: &Database, session_id: &str) {
     // A rename changed the live device, which no rolled back file restores.
     // Undo it first, so the restored configuration finds its interface.
     crate::interface_rename::undo_unconfirmed_rename(db).await;
-    let components = match snapshots::session_components(db, session_id).await {
-        Ok(components) => components,
-        Err(error) => {
-            warn!("Could not read the components of rolled back session {session_id}: {error:#}");
-            Vec::new()
-        }
-    };
-    snapshots::settle_session(db, session_id, SnapshotStatus::RolledBack).await;
+    let components = claim_rolled_back(db, session_id).await;
     if components.is_empty() {
         return;
     }
     match revert_configuration(db, &components).await {
         Ok(()) => reapply_services(db, &components).await,
         Err(error) => error!("Reverting the configuration after a rollback failed: {error:#}"),
+    }
+}
+
+/// Mark a rolled back session's pending snapshots rolled back and return the
+/// components they covered. The networkd and firewall rollbacks of one apply
+/// both report the session, often at the same moment. Marking is a single
+/// conditional update, so only one caller finds the snapshots still pending
+/// and gets the components; the other gets none, and the configuration is
+/// reverted once.
+async fn claim_rolled_back(db: &Database, session_id: &str) -> Vec<Component> {
+    let components = match snapshots::session_components(db, session_id).await {
+        Ok(components) => components,
+        Err(error) => {
+            warn!("Could not read the components of rolled back session {session_id}: {error:#}");
+            return Vec::new();
+        }
+    };
+    match snapshots::resolve_session(db, session_id, SnapshotStatus::RolledBack).await {
+        Ok(0) => Vec::new(),
+        Ok(_) => components,
+        Err(error) => {
+            // The rollback happened either way, so its configuration is
+            // still reverted.
+            warn!("Failed to mark the snapshot of session {session_id} as rolled back: {error:#}");
+            components
+        }
     }
 }
 
@@ -170,5 +189,32 @@ mod tests {
         // The rejected configuration is kept in history.
         let kept = snapshots::list_snapshots(&db).await.unwrap();
         assert!(kept.iter().any(|s| s.kind == SnapshotKind::PreRestore));
+    }
+
+    #[tokio::test]
+    async fn a_session_rolled_back_twice_is_claimed_once() {
+        let scratch = Scratch::new();
+        let db = open(&scratch).await;
+        snapshots::record_applied(&db, None, None, &Component::ALL, "baseline").await;
+        snapshots::record_applied(
+            &db,
+            None,
+            Some("s1"),
+            &[Component::Networkd, Component::Firewall],
+            "rejected",
+        )
+        .await;
+
+        // The networkd and firewall timers of one apply both report it.
+        let (first, second) =
+            tokio::join!(claim_rolled_back(&db, "s1"), claim_rolled_back(&db, "s1"));
+        let mut claims = [first, second];
+        claims.sort();
+        assert_eq!(
+            claims,
+            [Vec::new(), vec![Component::Networkd, Component::Firewall]]
+        );
+        assert!(claim_rolled_back(&db, "s1").await.is_empty());
+        assert!(claim_rolled_back(&db, "unknown").await.is_empty());
     }
 }

@@ -4,6 +4,7 @@
 
 mod api;
 mod components;
+mod live;
 mod pages;
 
 pub mod app;

@@ -8,18 +8,17 @@
 
 use crate::api;
 use crate::components::{Toasts, use_toasts};
+use crate::live::{FeedEvent, Live, LiveStatus, use_feed};
 use gloo_timers::callback::Interval;
 use keystone_core::changes::{
     AwaitingConfirmation, Component, ComponentDiff, FileChangeStatus, FileDiff,
     PendingChangesResponse,
 };
+use keystone_core::live::{NoParams, PendingChangesFeed};
 use keystone_core::{ApplyAllResponse, ApplyComponentResults, ComponentResult};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-
-/// Milliseconds between background polls of the pending changes.
-const POLL_MS: u32 = 5_000;
 
 /// Counter bumped whenever a page changes configuration. The pending bar and
 /// the confirmation banner refetch straight away when it changes, instead of
@@ -457,9 +456,8 @@ fn browser_now_secs() -> u64 {
     (js_sys::Date::now() / 1000.0) as u64
 }
 
-/// How often the bar polls while a confirmation is pending, so a rollback shows
-/// up at once.
-const FAST_POLL_MS: u32 = 2_000;
+/// How often the bar reads the pending state while the live socket is down.
+const FALLBACK_POLL_MS: u32 = 2_000;
 
 /// What the bar shows. Exactly one state at a time, in priority order: busy,
 /// awaiting confirmation, failed, pending changes.
@@ -528,39 +526,52 @@ pub fn PendingChangesBar(
     let clock_skew = RwSignal::new(0_i64);
     let now = RwSignal::new(browser_now_secs());
 
+    let show = move |response: PendingChangesResponse| {
+        clock_skew.set(response.server_time as i64 - browser_now_secs() as i64);
+        load_error.set(None);
+        pending.set(Some(response));
+    };
+    let feed = use_feed::<PendingChangesFeed>(
+        move || auth_token.get().map(|_| NoParams {}),
+        move |event| match event {
+            FeedEvent::Update(response) => show(response),
+            // Keep the last known state through a transient daemon error.
+            FeedEvent::Error(e) => load_error.set(Some(e)),
+            FeedEvent::Ended => {}
+        },
+    );
+
+    // A page saved a change: read the pending changes now.
+    Effect::new(move |previous: Option<()>| {
+        refresh.0.track();
+        if previous.is_some() {
+            feed.refresh();
+        }
+    });
+
+    // An apply can move the router to a new address or restart the web UI,
+    // which drops the live socket just when a confirmation countdown matters.
+    // While the socket is down, the bar reads the state over plain requests.
+    let live_status = expect_context::<Live>().status();
     let fetch = move || {
         let Some(token) = auth_token.get_untracked() else {
             return;
         };
         spawn_local(async move {
             match api::fetch_pending_changes(&token).await {
-                Ok(response) => {
-                    clock_skew.set(response.server_time as i64 - browser_now_secs() as i64);
-                    load_error.set(None);
-                    pending.set(Some(response));
-                }
+                Ok(response) => show(response),
                 Err(e) if e == "Unauthorized" => on_unauthorized.run(()),
-                // Keep the last known state through a transient daemon error.
                 Err(e) => load_error.set(Some(e)),
             }
         });
     };
-
-    // The Effect owns the Interval and restarts it after every bump, and when a
-    // confirmation starts or ends, so polling follows the state.
     Effect::new(move |_prev: Option<Option<Interval>>| {
         let _ = refresh.0.get();
-        let interval_ms = if awaiting.with(|awaiting| awaiting.is_some()) {
-            FAST_POLL_MS
-        } else {
-            POLL_MS
-        };
-        if auth_token.get().is_some() {
+        let offline = live_status.get() != LiveStatus::Open;
+        (offline && auth_token.get().is_some()).then(|| {
             fetch();
-            Some(Interval::new(interval_ms, fetch))
-        } else {
-            None
-        }
+            Interval::new(FALLBACK_POLL_MS, fetch)
+        })
     });
 
     // Ticks the countdown once a second.

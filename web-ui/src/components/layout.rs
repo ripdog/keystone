@@ -4,6 +4,7 @@ use crate::components::{
     CommandPalette, ConfigRefresh, KeystoneLogo, PendingChangesBar, SidebarNavigation, ToastHost,
     icon_path, provide_pending_actions, provide_toasts,
 };
+use crate::live::{LiveNotice, provide_live};
 use leptos::prelude::*;
 use leptos_router::components::A;
 
@@ -18,6 +19,8 @@ pub fn AppLayout(
     let (sidebar_open, set_sidebar_open) = signal(false);
     // Pages bump this after saving so the pending-changes bar refetches at once.
     provide_context(ConfigRefresh(RwSignal::new(0)));
+    // One socket keeps every page's live values current.
+    provide_live(auth_token, on_unauthorized);
     let palette_open = RwSignal::new(false);
     // Brief confirmations for saves; shared by every page.
     provide_toasts();
@@ -111,6 +114,7 @@ pub fn AppLayout(
                             </button>
                         </div>
                     </div>
+                    <LiveNotice />
                     <PendingChangesBar auth_token=auth_token on_unauthorized=on_unauthorized />
                     <CommandPalette
                         open=palette_open

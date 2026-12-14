@@ -162,7 +162,7 @@ pub(super) fn InputRulesTab(
         let _ = reload_trigger.get();
         async move { api::fetch_input_rules(&token).await }
     });
-    let counters = use_rule_counters(token, on_unauthorized);
+    let counters = use_rule_counters(token);
     let address_groups = address_group_names(token, reload_trigger);
     let port_groups = port_group_names(token, reload_trigger);
     let zones = zone_names(token, reload_trigger);
@@ -733,7 +733,7 @@ pub(super) fn ForwardRulesTab(
         let _ = reload_trigger.get();
         async move { api::fetch_forward_rules(&token).await }
     });
-    let counters = use_rule_counters(token, on_unauthorized);
+    let counters = use_rule_counters(token);
     let address_groups = address_group_names(token, reload_trigger);
     let port_groups = port_group_names(token, reload_trigger);
     let zones = zone_names(token, reload_trigger);

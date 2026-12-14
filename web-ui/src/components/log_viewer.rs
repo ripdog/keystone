@@ -1,8 +1,8 @@
 //! Journal log viewer for the managed services.
 //!
 //! Shows the newest entries first, so the latest line is at the top. The viewer
-//! polls with the journal cursor of the newest entry it has, which returns only
-//! what is new; scrolling to the bottom loads older entries before the oldest
+//! follows the journal live from the cursor of the newest entry it has, so
+//! only what is new arrives; scrolling to the bottom loads older entries before the oldest
 //! cursor; and jumping to a date reloads the log from that time backwards,
 //! which turns streaming off until the viewer goes back to the latest entries.
 //! The journald part of each line (time, service, process id) sits in its own
@@ -10,8 +10,9 @@
 
 use crate::api::{self, LogPage};
 use crate::components::rule_table::{FilterBox, matches_filter};
-use gloo_timers::callback::Interval;
+use crate::live::{FeedEvent, use_feed};
 use keystone_core::JournalEntry;
+use keystone_core::live::{JournalFeed, JournalParams};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -21,7 +22,6 @@ const PAGE: usize = 200;
 /// Entries kept in the page. Past this, the oldest ones are dropped as new ones
 /// arrive, and scrolling down loads them again.
 const MAX_ROWS: usize = 3000;
-const POLL_MS: u32 = 2000;
 /// Distance from the bottom, in pixels, at which older entries start loading.
 const LOAD_OLDER_MARGIN: i32 = 300;
 
@@ -151,7 +151,6 @@ pub fn LogViewer(
     let at_start = RwSignal::new(false);
     let loading = RwSignal::new(false);
     let loading_older = StoredValue::new(false);
-    let polling = StoredValue::new(false);
     // Bumped on every reload so a slow answer for an old view is dropped.
     let generation = StoredValue::new(0u64);
     let scroll_ref = NodeRef::<html::Div>::new();
@@ -203,58 +202,37 @@ pub fn LogViewer(
         reload();
     });
 
-    // Fetch what is new since the newest row.
-    let poll = move || {
-        if paused.get_untracked()
-            || until.get_untracked().is_some()
-            || loading.get_untracked()
-            || polling.get_value()
-        {
-            return;
-        }
-        let token_value = token.get_untracked();
-        let unit_list = units.get_untracked();
-        if token_value.is_empty() || unit_list.is_empty() {
-            return;
-        }
-        let newest = entries.with_untracked(|rows| rows.first().map(|row| row.cursor.clone()));
-        let page = newest.map_or(LogPage::Newest, LogPage::After);
-        let current = generation.get_value();
-        polling.set_value(true);
-        spawn_local(async move {
-            let result = api::fetch_logs(&token_value, &unit_list, &page, PAGE).await;
-            polling.set_value(false);
-            if generation.get_value() != current {
-                return;
-            }
-            match result {
-                Ok(response) => {
-                    error.set(None);
-                    cursor_reset.set(response.cursor_reset);
-                    if response.cursor_reset {
-                        at_start.set(false);
-                        entries.set(newest_first(response.entries));
-                    } else if !response.entries.is_empty() {
-                        entries.update(|rows| {
-                            if prepend_new(rows, response.entries) {
-                                at_start.set(false);
-                            }
-                        });
-                    }
+    // Follow what is new after the newest row. The subscription stops while
+    // paused, while a date is shown and while a reload runs; when it starts
+    // again it resumes after the newest row on screen.
+    use_feed::<JournalFeed>(
+        move || {
+            let following = !paused.get() && until.get().is_none() && !loading.get();
+            let unit_list = units.get();
+            (following && !token.get().is_empty() && !unit_list.is_empty()).then(|| JournalParams {
+                units: unit_list,
+                after: entries.with_untracked(|rows| rows.first().map(|row| row.cursor.clone())),
+            })
+        },
+        move |event| match event {
+            FeedEvent::Update(response) => {
+                error.set(None);
+                cursor_reset.set(response.cursor_reset);
+                if response.cursor_reset {
+                    at_start.set(false);
+                    entries.set(newest_first(response.entries));
+                } else if !response.entries.is_empty() {
+                    entries.update(|rows| {
+                        if prepend_new(rows, response.entries) {
+                            at_start.set(false);
+                        }
+                    });
                 }
-                Err(message) => fail(message),
             }
-        });
-    };
-
-    // The Effect keeps the Interval alive while the viewer is shown.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            Some(Interval::new(POLL_MS, poll))
-        }
-    });
+            FeedEvent::Error(message) => fail(message),
+            FeedEvent::Ended => {}
+        },
+    );
 
     // Fetch the page before the oldest row.
     let load_older = move || {

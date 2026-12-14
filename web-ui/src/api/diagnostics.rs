@@ -13,15 +13,6 @@ pub async fn start_diagnostic(
     client::call::<StartDiagnostic>(token, request).await
 }
 
-/// Output of diagnostic `id` from byte offset `after` on.
-pub async fn fetch_diagnostic(
-    token: &str,
-    id: &str,
-    after: u64,
-) -> Result<DiagnosticProgress, String> {
-    client::get(&format!("/api/diagnostics/jobs/{id}?after={after}"), token).await
-}
-
 /// End a running diagnostic early.
 pub async fn stop_diagnostic(token: &str, id: &str) -> Result<DiagnosticProgress, String> {
     client::call_with::<StopDiagnostic>(token, &[("id", id)], &DiagnosticNoRequest {}).await

@@ -1,9 +1,7 @@
 //! Wi-Fi access point API functions
 
 use keystone_core::api::SaveWirelessConfig;
-use keystone_core::wireless::{
-    SaveWirelessConfigRequest, WirelessConfig, WirelessStateResponse, WirelessStatusResponse,
-};
+use keystone_core::wireless::{SaveWirelessConfigRequest, WirelessConfig, WirelessStateResponse};
 
 use super::client::{call, get};
 
@@ -20,9 +18,4 @@ pub async fn save_wireless_config(token: &str, config: WirelessConfig) -> Result
     } else {
         Err(response.message)
     }
-}
-
-/// Fetch the service state and the associated stations
-pub async fn fetch_wireless_status(token: &str) -> Result<WirelessStatusResponse, String> {
-    get("/api/wireless/status", token).await
 }

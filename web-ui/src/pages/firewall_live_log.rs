@@ -8,8 +8,9 @@
 use super::firewall_packet_tester::rule_page;
 use crate::api;
 use crate::components::rule_table::{FilterBox, matches_filter};
-use gloo_timers::callback::Interval;
+use crate::live::{FeedEvent, use_feed};
 use keystone_core::FirewallLogEntry;
+use keystone_core::live::{FirewallLogFeed, FirewallLogParams};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -17,9 +18,6 @@ use leptos_router::components::A;
 
 /// Rows kept in the page. Older rows are dropped as new ones arrive.
 const MAX_ROWS: usize = 500;
-/// Lines requested per poll.
-const POLL_LIMIT: usize = 200;
-const POLL_MS: u32 = 2000;
 
 /// Rule actions by `(kind, id)`, from the input and forward rules.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,7 +56,7 @@ fn ports(entry: &FirewallLogEntry) -> String {
 }
 
 #[component]
-pub fn LiveLogTab(token: Signal<String>, on_unauthorized: Callback<()>) -> impl IntoView {
+pub fn LiveLogTab(token: Signal<String>) -> impl IntoView {
     let entries = RwSignal::new(Vec::<FirewallLogEntry>::new());
     let cursor = RwSignal::new(None::<String>);
     let paused = RwSignal::new(false);
@@ -109,50 +107,38 @@ pub fn LiveLogTab(token: Signal<String>, on_unauthorized: Callback<()>) -> impl 
         });
     };
 
-    let poll = move || {
-        if paused.get_untracked() {
-            return;
-        }
-        let token_value = token.get_untracked();
-        if token_value.is_empty() {
-            return;
-        }
-        let current = cursor.get_untracked();
-        spawn_local(async move {
-            match api::fetch_firewall_log(&token_value, current.as_deref(), POLL_LIMIT).await {
-                Ok(response) => {
-                    entries.update(|rows| {
-                        rows.extend(response.entries);
-                        let excess = rows.len().saturating_sub(MAX_ROWS);
-                        rows.drain(..excess);
-                    });
-                    cursor.set(response.next_cursor);
-                    cursor_reset.set(response.cursor_reset);
-                    error.set(None);
-                }
-                Err(message) => {
-                    if message.contains("Unauthorized") {
-                        on_unauthorized.run(());
-                    }
-                    error.set(Some(message));
-                }
-            }
-        });
-    };
-
-    // The Effect keeps the Interval alive for as long as the tab is shown, and
-    // drops it on unmount. It polls at once when the token is available.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
+    // Rule names for the action column are read when the token is known.
+    Effect::new(move |_| {
+        if !token.get().is_empty() {
             load_rules();
-            poll();
-            Some(Interval::new(POLL_MS, move || {
-                poll();
-            }))
         }
     });
+
+    // New lines arrive while the log is not paused. Resuming continues after
+    // the last line received, so nothing logged meanwhile is missed.
+    use_feed::<FirewallLogFeed>(
+        move || {
+            (!token.get().is_empty() && !paused.get()).then(|| FirewallLogParams {
+                cursor: cursor.get_untracked(),
+            })
+        },
+        move |event| match event {
+            FeedEvent::Update(response) => {
+                entries.update(|rows| {
+                    rows.extend(response.entries);
+                    let excess = rows.len().saturating_sub(MAX_ROWS);
+                    rows.drain(..excess);
+                });
+                if response.next_cursor.is_some() {
+                    cursor.set(response.next_cursor);
+                }
+                cursor_reset.set(response.cursor_reset);
+                error.set(None);
+            }
+            FeedEvent::Error(message) => error.set(Some(message)),
+            FeedEvent::Ended => {}
+        },
+    );
 
     // Keep the newest row in view while the log is not paused.
     Effect::new(move |_| {

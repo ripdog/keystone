@@ -1,9 +1,7 @@
 //! Packet capture API functions
 
 use keystone_core::api::{DiscardCapture, StartCapture, StopCapture};
-use keystone_core::capture::{
-    CaptureInfo, CaptureNoRequest, CapturePacketsResponse, CaptureRequest, CaptureStateResponse,
-};
+use keystone_core::capture::{CaptureInfo, CaptureNoRequest, CaptureRequest, CaptureStateResponse};
 
 use super::client::{call, get, get_bytes};
 
@@ -24,14 +22,6 @@ pub async fn stop_capture(token: &str) -> Result<CaptureInfo, String> {
 /// Delete the finished capture and its file
 pub async fn discard_capture(token: &str) -> Result<CaptureStateResponse, String> {
     call::<DiscardCapture>(token, &CaptureNoRequest {}).await
-}
-
-/// Decoded packet lines from sequence number `since`
-pub async fn fetch_capture_packets(
-    token: &str,
-    since: u64,
-) -> Result<CapturePacketsResponse, String> {
-    get(&format!("/api/capture/packets?since={since}"), token).await
 }
 
 /// The finished capture as a pcap file

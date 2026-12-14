@@ -9,15 +9,13 @@ use crate::components::form_utils::{event_target_checked, event_target_value};
 use crate::components::format_rate;
 use crate::components::use_config_changed;
 use crate::components::use_toasts;
-use gloo_timers::callback::Interval;
+use crate::live::{FeedEvent, use_feed};
+use keystone_core::live::{NoParams, SqmStatusFeed};
 use keystone_core::sqm::{
     SqmConfig, SqmDiffserv, SqmDirectionStatus, SqmIsolation, SqmLinkPreset, SqmStatusResponse,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-
-/// How often the live counters are refreshed.
-const STATS_REFRESH_MS: u32 = 2_000;
 
 const LABEL: &str = "block text-gray-300 mb-2";
 const HELP: &str = "text-sm text-gray-500 mt-1";
@@ -544,7 +542,7 @@ pub fn SqmPage(
                     </div>
                 </form>
 
-                <SqmStatsPanel token=token on_unauthorized=on_unauthorized />
+                <SqmStatsPanel token=token />
             </Show>
         </div>
     }
@@ -570,54 +568,36 @@ struct Rates {
 }
 
 #[component]
-fn SqmStatsPanel(token: Signal<String>, on_unauthorized: Callback<()>) -> impl IntoView {
+fn SqmStatsPanel(token: Signal<String>) -> impl IntoView {
     let status = RwSignal::new(Option::<SqmStatusResponse>::None);
     let rates = RwSignal::new(Rates::default());
     let last = RwSignal::new(Option::<Sample>::None);
     let load_error = RwSignal::new(Option::<String>::None);
 
-    let poll = move || {
-        let token_val = token.get_untracked();
-        if token_val.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            match api::fetch_sqm_status(&token_val).await {
-                Ok(next) => {
-                    let sample = Sample {
-                        at_ms: js_sys::Date::now(),
-                        upload: next.upload.as_ref().map(|d| d.sent_bytes),
-                        download: next.download.as_ref().map(|d| d.sent_bytes),
-                    };
-                    let previous = last.get_untracked();
-                    rates.set(Rates {
-                        upload: direction_rate(previous, sample, |s| s.upload),
-                        download: direction_rate(previous, sample, |s| s.download),
-                    });
-                    last.set(Some(sample));
-                    status.set(Some(next));
-                    load_error.set(None);
-                }
-                Err(e) => {
-                    if e.contains("Unauthorized") {
-                        on_unauthorized.run(());
-                    } else {
-                        load_error.set(Some(e));
-                    }
-                }
+    // The daemon sends a sample every period, changed or not, so rates fall
+    // to zero when traffic stops.
+    use_feed::<SqmStatusFeed>(
+        move || (!token.get().is_empty()).then_some(NoParams {}),
+        move |event| match event {
+            FeedEvent::Update(next) => {
+                let sample = Sample {
+                    at_ms: js_sys::Date::now(),
+                    upload: next.upload.as_ref().map(|d| d.sent_bytes),
+                    download: next.download.as_ref().map(|d| d.sent_bytes),
+                };
+                let previous = last.get_untracked();
+                rates.set(Rates {
+                    upload: direction_rate(previous, sample, |s| s.upload),
+                    download: direction_rate(previous, sample, |s| s.download),
+                });
+                last.set(Some(sample));
+                status.set(Some(next));
+                load_error.set(None);
             }
-        });
-    };
-
-    // The Effect keeps the Interval alive; dropping it on unmount stops polling.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            poll();
-            Some(Interval::new(STATS_REFRESH_MS, poll))
-        }
-    });
+            FeedEvent::Error(e) => load_error.set(Some(e)),
+            FeedEvent::Ended => {}
+        },
+    );
 
     view! {
         <div class="bg-gray-800 rounded-lg shadow-lg p-6 space-y-4">

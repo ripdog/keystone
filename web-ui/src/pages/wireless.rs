@@ -9,16 +9,13 @@ use crate::components::form_utils::{event_target_checked, event_target_value};
 use crate::components::rule_table::format_bytes;
 use crate::components::use_config_changed;
 use crate::components::use_toasts;
-use gloo_timers::callback::Interval;
+use crate::live::{FeedValue, use_feed_value};
+use keystone_core::live::{NoParams, WirelessStatusFeed};
 use keystone_core::wireless::{
     WIRELESS_CHANNELS, WirelessConfig, WirelessStateResponse, WirelessStation,
-    WirelessStatusResponse,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-
-/// How often the station list is refreshed.
-const STATUS_REFRESH_MS: u32 = 5_000;
 
 const LABEL: &str = "block text-gray-300 mb-2";
 const HELP: &str = "text-sm text-gray-500 mt-1";
@@ -428,7 +425,7 @@ pub fn WirelessPage(
                 </form>
             </Show>
 
-            <WirelessStationsPanel token=token on_unauthorized=on_unauthorized />
+            <WirelessStationsPanel token=token />
         </div>
     }
 }
@@ -438,40 +435,13 @@ pub fn WirelessPage(
 // ============================================================================
 
 #[component]
-fn WirelessStationsPanel(token: Signal<String>, on_unauthorized: Callback<()>) -> impl IntoView {
-    let status = RwSignal::new(Option::<WirelessStatusResponse>::None);
-    let load_error = RwSignal::new(Option::<String>::None);
-
-    let poll_status = move || {
-        let token_val = token.get_untracked();
-        if token_val.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            match api::fetch_wireless_status(&token_val).await {
-                Ok(next) => {
-                    status.set(Some(next));
-                    load_error.set(None);
-                }
-                Err(e) => {
-                    if e.contains("Unauthorized") {
-                        on_unauthorized.run(());
-                    } else {
-                        load_error.set(Some(e));
-                    }
-                }
-            }
-        });
-    };
-
-    // The Effect keeps the Interval alive; dropping it on unmount stops polling.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            poll_status();
-            Some(Interval::new(STATUS_REFRESH_MS, poll_status))
-        }
+fn WirelessStationsPanel(token: Signal<String>) -> impl IntoView {
+    let FeedValue {
+        value: status,
+        error: load_error,
+        ..
+    } = use_feed_value::<WirelessStatusFeed>(move || {
+        (!token.get().is_empty()).then_some(NoParams {})
     });
 
     view! {

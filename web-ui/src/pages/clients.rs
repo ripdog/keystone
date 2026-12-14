@@ -7,17 +7,14 @@
 use crate::api;
 use crate::components::use_toasts;
 use crate::components::{ClientTrafficGraph, TRAFFIC_GRAPH_CSS, use_config_changed};
-use gloo_timers::callback::Interval;
+use crate::live::{FeedEvent, use_feed};
+use keystone_core::live::{ClientTrafficFeed, ClientTrafficParams, ClientsFeed, NoParams};
 use keystone_core::{Client, ClientTrafficSample, DnsmasqStaticLease};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_query_map;
 use std::collections::HashMap;
-
-const REFRESH_MS: u32 = 5_000;
-/// Open traffic graphs update as often as the dashboard's.
-const TRAFFIC_REFRESH_MS: u32 = 1_000;
 
 const CHIP: &str = "inline-flex items-center gap-2 rounded-full bg-gray-800 px-3 py-1.5 text-sm text-gray-300 ring-1 ring-inset ring-gray-700";
 const BADGE_STATIC: &str = "inline-flex items-center rounded-md bg-sky-400/10 px-2 py-0.5 text-xs font-medium text-sky-200 ring-1 ring-inset ring-sky-400/20";
@@ -76,61 +73,36 @@ pub fn ClientsPage(
         saving: RwSignal::new(false),
     };
 
-    let poll = move || {
-        let Some(token) = auth_token.get_untracked() else {
-            return;
-        };
-        spawn_local(async move {
-            match api::fetch_clients(&token).await {
-                Ok(list) => {
-                    load_error.set(None);
-                    clients.set(Some(list));
-                }
-                Err(e) if e == "Unauthorized" => on_unauthorized.run(()),
-                Err(e) => load_error.set(Some(e)),
+    let list = use_feed::<ClientsFeed>(
+        move || auth_token.get().map(|_| NoParams {}),
+        move |event| match event {
+            FeedEvent::Update(response) => {
+                load_error.set(None);
+                clients.set(Some(response.clients));
             }
-        });
-    };
-
-    // The Effect owns the Interval, which is dropped on unmount and stops polling.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if auth_token.get().is_some() {
-            poll();
-            Some(Interval::new(REFRESH_MS, poll))
-        } else {
-            None
-        }
-    });
+            FeedEvent::Error(e) => load_error.set(Some(e)),
+            FeedEvent::Ended => {}
+        },
+    );
 
     let graphs_open = RwSignal::new(Vec::<String>::new());
     let traffic = RwSignal::new(HashMap::<String, Vec<ClientTrafficSample>>::new());
-    let poll_traffic = move || {
-        let macs = graphs_open.get_untracked();
-        let Some(token) = auth_token.get_untracked() else {
-            return;
-        };
-        if macs.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            match api::fetch_client_traffic(&token, &macs).await {
-                Ok(list) => traffic.update(|map| {
-                    for entry in list {
+    // Graphs keep their last data on errors; the list reports connection trouble.
+    use_feed::<ClientTrafficFeed>(
+        move || {
+            let macs = graphs_open.get();
+            (auth_token.get().is_some() && !macs.is_empty()).then_some(ClientTrafficParams { macs })
+        },
+        move |event| {
+            if let FeedEvent::Update(response) = event {
+                traffic.update(|map| {
+                    for entry in response.clients {
                         map.insert(entry.mac, entry.samples);
                     }
-                }),
-                Err(e) if e == "Unauthorized" => on_unauthorized.run(()),
-                // Graphs keep their last data; the list's own poll reports connection trouble.
-                Err(_) => {}
+                });
             }
-        });
-    };
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        auth_token
-            .get()
-            .is_some()
-            .then(|| Interval::new(TRAFFIC_REFRESH_MS, poll_traffic))
-    });
+        },
+    );
 
     let save_reservation = move || {
         if reserve.saving.get_untracked() {
@@ -170,7 +142,7 @@ pub fn ClientsPage(
                         "Reservation saved for {mac}. Use Apply all in the pending changes bar to activate it."
                     ));
                     config_changed.run(());
-                    poll();
+                    list.refresh();
                 }
                 Err(e) if e == "Unauthorized" => on_unauthorized.run(()),
                 Err(e) => reserve.error.set(Some(e)),

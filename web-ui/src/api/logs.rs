@@ -8,8 +8,6 @@ use keystone_core::JournalResponse;
 pub enum LogPage {
     /// The newest entries.
     Newest,
-    /// Entries after the cursor, to follow the log.
-    After(String),
     /// Entries before the cursor, to scroll back.
     Before(String),
     /// Entries at or before a time (microseconds since the epoch).
@@ -26,7 +24,6 @@ fn query_for(units: &[String], page: &LogPage, limit: usize) -> String {
     let cursor = |cursor: &str| cursor.replace(';', "%3B").replace('=', "%3D");
     match page {
         LogPage::Newest => {}
-        LogPage::After(value) => query.push_str(&format!("&after={}", cursor(value))),
         LogPage::Before(value) => query.push_str(&format!("&before={}", cursor(value))),
         LogPage::Until(us) => query.push_str(&format!("&until_us={us}")),
     }
@@ -53,9 +50,9 @@ mod tests {
     #[test]
     fn cursors_cannot_split_the_query() {
         let units = ["dnsmasq.service".to_string()];
-        let query = query_for(&units, &LogPage::After(CURSOR.to_string()), 50);
-        let (_, after) = query.split_once("&after=").unwrap();
-        assert!(!after.contains([';', '=', '&']));
+        let query = query_for(&units, &LogPage::Before(CURSOR.to_string()), 50);
+        let (_, before) = query.split_once("&before=").unwrap();
+        assert!(!before.contains([';', '=', '&']));
         assert_eq!(query.matches('&').count(), 2);
     }
 

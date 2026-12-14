@@ -2,7 +2,8 @@
 
 use crate::api;
 use crate::components::{ServicesCard, SystemInfoCard, TrafficGraph};
-use gloo_timers::callback::Interval;
+use crate::live::{FeedEvent, use_feed};
+use keystone_core::live::{DashboardFeed, NoParams};
 use keystone_core::{GatewayFamily, GatewayStatus, InterfaceRole, InterfaceTraffic, SystemState};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -21,29 +22,19 @@ pub fn DashboardPage(
     let (error_msg, set_error_msg) = signal(Option::<String>::None);
     let (status_error, set_status_error) = signal(Option::<(u32, String)>::None); // (error_count, short_message)
 
-    let do_poll = move || {
-        let Some(token) = auth_token.get_untracked() else {
-            return;
-        };
-
-        spawn_local(async move {
-            match api::fetch_dashboard(&token).await {
-                Ok(resp) => {
-                    set_error_msg.set(None);
-                    set_state.set(resp.state.clone());
-                    set_gateways.set(resp.gateways);
-                    set_traffic.set(resp.traffic);
-                }
-                Err(e) => {
-                    if e == "Unauthorized" {
-                        on_unauthorized.run(());
-                        return;
-                    }
-                    set_error_msg.set(Some(e));
-                }
+    let dashboard = use_feed::<DashboardFeed>(
+        move || auth_token.get().map(|_| NoParams {}),
+        move |event| match event {
+            FeedEvent::Update(resp) => {
+                set_error_msg.set(None);
+                set_state.set(resp.state.clone());
+                set_gateways.set(resp.gateways);
+                set_traffic.set(resp.traffic);
             }
-        });
-    };
+            FeedEvent::Error(e) => set_error_msg.set(Some(e)),
+            FeedEvent::Ended => {}
+        },
+    );
 
     let renew_link = move |name: String, role: InterfaceRole| {
         let Some(token) = auth_token.get_untracked() else {
@@ -55,7 +46,8 @@ pub fn DashboardPage(
             let result = api::renew_interface(&token, &name).await;
             match result {
                 Ok(response) if response.success => {
-                    set_renew_message.set(Some(format!("Renewal requested for {role}")))
+                    set_renew_message.set(Some(format!("Renewal requested for {role}")));
+                    dashboard.refresh();
                 }
                 Ok(response) => set_renew_message.set(Some(response.message)),
                 Err(e) if e == "Unauthorized" => on_unauthorized.run(()),
@@ -64,18 +56,6 @@ pub fn DashboardPage(
             set_renewing.set(None);
         });
     };
-
-    // Start polling (and also do an immediate poll).
-    // The Effect stores the returned Interval, which is dropped when the component unmounts,
-    // stopping the polling automatically.
-    Effect::new(move |_prev_interval: Option<Option<Interval>>| {
-        if auth_token.get().is_some() {
-            do_poll();
-            Some(Interval::new(1000, do_poll))
-        } else {
-            None
-        }
-    });
 
     // Async system status banner (loads after main content)
     Effect::new(move || {
@@ -271,7 +251,7 @@ pub fn DashboardPage(
                         }}
                     </div>
                     </div>
-                    <SystemInfoCard auth_token=auth_token on_unauthorized=on_unauthorized />
+                    <SystemInfoCard auth_token=auth_token />
             </div>
 
             <ServicesCard auth_token=auth_token on_unauthorized=on_unauthorized />

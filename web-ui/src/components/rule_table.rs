@@ -6,13 +6,10 @@
 
 use super::form_utils::event_target_value;
 use crate::api;
-use gloo_timers::callback::Interval;
+use crate::live::{FeedEvent, use_feed};
+use keystone_core::live::{NoParams, RuleCountersFeed};
 use keystone_core::{AddressGroup, FirewallRuleCounter, FirewallZone, PortGroup};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
-
-/// How often the hit counters are refreshed while a rule table is open.
-pub const COUNTER_REFRESH_MS: u32 = 5_000;
 
 // ============================================================================
 // Pure helpers
@@ -108,31 +105,18 @@ pub fn hits_for(counters: &[FirewallRuleCounter], kinds: &[&str], rule_id: i64) 
 // Signals
 // ============================================================================
 
-/// Hit counters, refreshed every [`COUNTER_REFRESH_MS`] while the calling
-/// component is mounted. A failed refresh keeps the last values.
-pub fn use_rule_counters(
-    token: Signal<String>,
-    on_unauthorized: Callback<()>,
-) -> RwSignal<Vec<FirewallRuleCounter>> {
+/// Hit counters, kept current while the calling component is mounted. A
+/// failed read keeps the last values.
+pub fn use_rule_counters(token: Signal<String>) -> RwSignal<Vec<FirewallRuleCounter>> {
     let counters = RwSignal::new(Vec::<FirewallRuleCounter>::new());
-    let poll = move || {
-        let token = token.get_untracked();
-        if token.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            match api::fetch_rule_counters(&token).await {
-                Ok(list) => counters.set(list),
-                Err(e) if e == "Unauthorized" => on_unauthorized.run(()),
-                Err(_) => {}
+    use_feed::<RuleCountersFeed>(
+        move || (!token.get().is_empty()).then_some(NoParams {}),
+        move |event| {
+            if let FeedEvent::Update(response) = event {
+                counters.set(response.counters);
             }
-        });
-    };
-    // The Effect owns the Interval, which is dropped on unmount and stops polling.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        poll();
-        Some(Interval::new(COUNTER_REFRESH_MS, poll))
-    });
+        },
+    );
     counters
 }
 

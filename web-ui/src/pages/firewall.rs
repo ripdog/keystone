@@ -151,8 +151,8 @@ pub fn FirewallPage(
                     FirewallTab::ForwardRules => view! { <ForwardRulesTab token=token reload_trigger=reload_trigger on_unauthorized=on_unauthorized /> }.into_any(),
                     FirewallTab::Settings => view! { <SettingsTab token=token on_unauthorized=on_unauthorized /> }.into_any(),
                     FirewallTab::PacketTester => view! { <PacketTesterTab token=token on_unauthorized=on_unauthorized /> }.into_any(),
-                    FirewallTab::LiveLog => view! { <LiveLogTab token=token on_unauthorized=on_unauthorized /> }.into_any(),
-                    FirewallTab::Connections => view! { <ConnectionsTab token=token on_unauthorized=on_unauthorized /> }.into_any(),
+                    FirewallTab::LiveLog => view! { <LiveLogTab token=token /> }.into_any(),
+                    FirewallTab::Connections => view! { <ConnectionsTab token=token /> }.into_any(),
                 }}
             </div>
         </div>

@@ -118,7 +118,7 @@ pub(super) fn SimpleForwardsTab(
         let _ = reload_trigger.get();
         async move { api::fetch_lan_devices(&token).await }
     });
-    let counters = use_rule_counters(token, on_unauthorized);
+    let counters = use_rule_counters(token);
     let filter = RwSignal::new(String::new());
     let editing = RwSignal::new(false);
     let edit_id = RwSignal::new(None::<i64>);

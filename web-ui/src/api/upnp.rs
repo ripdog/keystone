@@ -1,9 +1,7 @@
 //! UPnP / NAT-PMP API functions
 
 use keystone_core::api::SaveUpnpConfig;
-use keystone_core::upnp::{
-    SaveUpnpConfigRequest, UpnpConfig, UpnpStateResponse, UpnpStatusResponse,
-};
+use keystone_core::upnp::{SaveUpnpConfigRequest, UpnpConfig, UpnpStateResponse};
 
 use super::client::{call, get};
 
@@ -20,9 +18,4 @@ pub async fn save_upnp_config(token: &str, config: UpnpConfig) -> Result<(), Str
     } else {
         Err(response.message)
     }
-}
-
-/// Fetch the service state and the live port mappings
-pub async fn fetch_upnp_status(token: &str) -> Result<UpnpStatusResponse, String> {
-    get("/api/upnp/status", token).await
 }

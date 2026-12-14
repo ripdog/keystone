@@ -8,18 +8,18 @@ use crate::api;
 use crate::components::form_utils::{event_target_checked, event_target_value};
 use crate::components::use_config_changed;
 use crate::components::use_toasts;
+use crate::live::{FeedEvent, use_feed};
 use gloo_timers::callback::Interval;
 use keystone_core::Client;
+use keystone_core::live::{ClientsFeed, NoParams, UpnpStatusFeed};
 use keystone_core::upnp::{
     PortRange, UpnpConfig, UpnpMapping, UpnpProtocol, UpnpStateResponse, UpnpStatusResponse,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-/// How often the mapping list is refreshed.
-const STATUS_REFRESH_MS: u32 = 5_000;
-/// How often the LAN client list is refreshed, to name the mapped hosts.
-const CLIENTS_REFRESH_MS: u32 = 30_000;
+/// How often the mappings' remaining lifetimes are recounted.
+const CLOCK_TICK_MS: u32 = 5_000;
 
 const LABEL: &str = "block text-gray-300 mb-2";
 const HELP: &str = "text-sm text-gray-500 mt-1";
@@ -516,7 +516,7 @@ pub fn UpnpPage(
                 </form>
             </Show>
 
-            <UpnpMappingsPanel token=token on_unauthorized=on_unauthorized />
+            <UpnpMappingsPanel token=token />
         </div>
     }
 }
@@ -526,64 +526,34 @@ pub fn UpnpPage(
 // ============================================================================
 
 #[component]
-fn UpnpMappingsPanel(token: Signal<String>, on_unauthorized: Callback<()>) -> impl IntoView {
+fn UpnpMappingsPanel(token: Signal<String>) -> impl IntoView {
     let status = RwSignal::new(Option::<UpnpStatusResponse>::None);
     let clients = RwSignal::new(Vec::<Client>::new());
     let load_error = RwSignal::new(Option::<String>::None);
     // Tick used to recompute "expires in" text between refreshes.
     let now = RwSignal::new(js_sys::Date::now() as i64 / 1000);
 
-    let poll_status = move || {
-        let token_val = token.get_untracked();
-        if token_val.is_empty() {
-            return;
+    let live = move || (!token.get().is_empty()).then_some(NoParams {});
+    use_feed::<UpnpStatusFeed>(live, move |event| match event {
+        FeedEvent::Update(next) => {
+            now.set(js_sys::Date::now() as i64 / 1000);
+            status.set(Some(next));
+            load_error.set(None);
         }
-        spawn_local(async move {
-            match api::fetch_upnp_status(&token_val).await {
-                Ok(next) => {
-                    now.set(js_sys::Date::now() as i64 / 1000);
-                    status.set(Some(next));
-                    load_error.set(None);
-                }
-                Err(e) => {
-                    if e.contains("Unauthorized") {
-                        on_unauthorized.run(());
-                    } else {
-                        load_error.set(Some(e));
-                    }
-                }
-            }
-        });
-    };
-
-    let poll_clients = move || {
-        let token_val = token.get_untracked();
-        if token_val.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            if let Ok(list) = api::fetch_clients(&token_val).await {
-                clients.set(list);
-            }
-        });
-    };
-
-    // The Effects keep the Intervals alive; dropping them on unmount stops polling.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            poll_status();
-            Some(Interval::new(STATUS_REFRESH_MS, poll_status))
+        FeedEvent::Error(e) => load_error.set(Some(e)),
+        FeedEvent::Ended => {}
+    });
+    use_feed::<ClientsFeed>(live, move |event| {
+        if let FeedEvent::Update(response) = event {
+            clients.set(response.clients);
         }
     });
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            poll_clients();
-            Some(Interval::new(CLIENTS_REFRESH_MS, poll_clients))
-        }
+    // Mappings are sent only when they change, so the clock that counts
+    // down their lifetimes ticks on its own.
+    Effect::new(move |_prev: Option<Interval>| {
+        Interval::new(CLOCK_TICK_MS, move || {
+            let _ = now.try_set(js_sys::Date::now() as i64 / 1000);
+        })
     });
 
     view! {

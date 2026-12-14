@@ -11,17 +11,17 @@
 use crate::api;
 use crate::components::download_bytes;
 use crate::components::form_utils::{event_target_checked, event_target_value};
-use gloo_timers::callback::{Interval, Timeout};
+use crate::live::{FeedEvent, use_feed};
+use gloo_timers::callback::Timeout;
 use keystone_core::capture::{
     CaptureClause, CaptureDetail, CaptureDirection, CaptureFilter, CaptureGroup, CaptureInfo,
     CaptureLine, CaptureProtocol, CaptureRequest, CaptureState, DEFAULT_PACKETS, DEFAULT_SECONDS,
     DEFAULT_SNAPLEN, DhcpMessageType, FilterTerm, MAX_CLAUSES, MAX_GROUPS,
 };
+use keystone_core::live::{CaptureFeed, CaptureParams};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-/// How often the live view asks the daemon for new lines.
-const POLL_MS: u32 = 1_000;
 /// Lines kept in the page. Older ones scroll out; the download has them all.
 const MAX_PAGE_LINES: usize = 3_000;
 
@@ -544,7 +544,6 @@ pub fn DiagnosticsCapturePage(
     let busy = RwSignal::new(false);
     // Whether the live view is still asking for lines, and where it is up to.
     let polling = RwSignal::new(false);
-    let in_flight = StoredValue::new(false);
     let cursor = StoredValue::new(0u64);
     let output = NodeRef::<leptos::html::Div>::new();
 
@@ -626,58 +625,42 @@ pub fn DiagnosticsCapturePage(
         });
     });
 
-    let poll = move || {
-        if !polling.get_untracked() || in_flight.get_value() {
-            return;
-        }
-        let token_value = token.get_untracked();
-        if token_value.is_empty() {
-            return;
-        }
-        in_flight.set_value(true);
-        let since = cursor.get_value();
-        spawn_local(async move {
-            match api::fetch_capture_packets(&token_value, since).await {
-                Ok(response) => {
-                    cursor.set_value(response.next);
-                    lost.update(|total| *total += response.lost);
-                    let ended = response
-                        .info
-                        .as_ref()
-                        .is_none_or(|info| info.state != CaptureState::Running);
-                    let quiet = response.lines.is_empty();
-                    if !quiet {
-                        lines.update(|rows| {
-                            rows.extend(response.lines);
-                            if rows.len() > MAX_PAGE_LINES {
-                                rows.drain(..rows.len() - MAX_PAGE_LINES);
-                            }
-                        });
-                    }
-                    info.set(response.info);
-                    // Nothing more will come once it has ended and the last
-                    // lines have been read.
-                    if ended && quiet {
-                        polling.set(false);
-                    }
+    // While a capture runs, its new lines arrive as they are read. A
+    // reconnect resumes after the last line received.
+    use_feed::<CaptureFeed>(
+        move || {
+            (!token.get().is_empty() && polling.get()).then(|| CaptureParams {
+                since: cursor.get_value(),
+            })
+        },
+        move |event| match event {
+            FeedEvent::Update(response) => {
+                cursor.set_value(response.next);
+                lost.update(|total| *total += response.lost);
+                let ended = response
+                    .info
+                    .as_ref()
+                    .is_none_or(|info| info.state != CaptureState::Running);
+                let quiet = response.lines.is_empty();
+                if !quiet {
+                    lines.update(|rows| {
+                        rows.extend(response.lines);
+                        if rows.len() > MAX_PAGE_LINES {
+                            rows.drain(..rows.len() - MAX_PAGE_LINES);
+                        }
+                    });
                 }
-                Err(message) => {
+                info.set(response.info);
+                // Nothing more will come once it has ended and the last
+                // lines have been read.
+                if ended && quiet {
                     polling.set(false);
-                    report(message);
                 }
             }
-            in_flight.set_value(false);
-        });
-    };
-
-    // The Effect keeps the Interval alive while the page is shown.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            Some(Interval::new(POLL_MS, poll))
-        }
-    });
+            FeedEvent::Error(message) => report(message),
+            FeedEvent::Ended => polling.set(false),
+        },
+    );
 
     // Keep the newest line in view while following.
     Effect::new(move |_| {

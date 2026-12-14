@@ -6,10 +6,9 @@ use keystone_core::api::{
     SavePortForward, SavePortGroup, SaveZoneForward, TestFirewallPacket, UpdateSimpleForward,
 };
 use keystone_core::{
-    AddressGroup, AddressGroupsResponse, ConnectionsResponse, CreateSimplePortForwardRequest,
-    DeleteResponse, FirewallConfirmRequest, FirewallConfirmResponse, FirewallCountersResponse,
-    FirewallGlobalSettings, FirewallGlobalSettingsResponse, FirewallLogResponse,
-    FirewallRollbackResponse, FirewallRuleCounter, FirewallZone, FirewallZonesResponse,
+    AddressGroup, AddressGroupsResponse, CreateSimplePortForwardRequest, DeleteResponse,
+    FirewallConfirmRequest, FirewallConfirmResponse, FirewallGlobalSettings,
+    FirewallGlobalSettingsResponse, FirewallRollbackResponse, FirewallZone, FirewallZonesResponse,
     ForwardRule, ForwardRulesResponse, InputRule, InputRulesResponse, LanDevice,
     LanDevicesResponse, PortForward, PortGroup, PortGroupsResponse, ReorderRulesRequest,
     SaveAddressGroupRequest, SaveFirewallGlobalSettingsRequest, SaveFirewallGlobalSettingsResponse,
@@ -91,12 +90,6 @@ pub async fn delete_port_group(token: &str, id: i64) -> Result<DeleteResponse, S
 // ============================================================================
 // Rule Hit Counters and Ordering
 // ============================================================================
-
-/// Hit counters of the applied user rules (one entry per rule that has hits)
-pub async fn fetch_rule_counters(token: &str) -> Result<Vec<FirewallRuleCounter>, String> {
-    let response: FirewallCountersResponse = get("/api/firewall/counters", token).await?;
-    Ok(response.counters)
-}
 
 /// Save the order of input rules: positions follow the order of `rule_ids`
 pub async fn reorder_input_rules(token: &str, rule_ids: Vec<i64>) -> Result<(), String> {
@@ -290,26 +283,4 @@ pub async fn run_packet_trace(
         TestFirewallPacket::PATH.to_string()
     };
     call_at::<TestFirewallPacket>(token, &path, request).await
-}
-
-/// Kernel log lines logged by firewall rules, after `cursor` when given.
-///
-/// The daemon validates the cursor. `;` and `=` are percent-encoded here so
-/// they cannot split the query string.
-pub async fn fetch_firewall_log(
-    token: &str,
-    cursor: Option<&str>,
-    limit: usize,
-) -> Result<FirewallLogResponse, String> {
-    let mut url = format!("/api/firewall/log?limit={limit}");
-    if let Some(cursor) = cursor {
-        url.push_str("&cursor=");
-        url.push_str(&cursor.replace(';', "%3B").replace('=', "%3D"));
-    }
-    get(&url, token).await
-}
-
-/// Connections in the kernel's connection tracking table.
-pub async fn fetch_connections(token: &str) -> Result<ConnectionsResponse, String> {
-    get("/api/firewall/connections", token).await
 }

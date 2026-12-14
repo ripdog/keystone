@@ -2,8 +2,9 @@
 
 use crate::api;
 use crate::components::use_toasts;
-use gloo_timers::callback::Interval;
-use keystone_core::{SystemInfo, SystemdActiveState, SystemdUnit};
+use crate::live::{FeedEvent, FeedValue, use_feed, use_feed_value};
+use keystone_core::live::{NoParams, SystemInfoFeed, SystemdUnitsFeed, SystemdUnitsParams};
+use keystone_core::{SystemdActiveState, SystemdUnit};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
@@ -71,38 +72,10 @@ fn Meter(label: String, detail: String, percent: f64) -> impl IntoView {
 }
 
 #[component]
-pub fn SystemInfoCard(
-    auth_token: ReadSignal<Option<String>>,
-    on_unauthorized: Callback<()>,
-) -> impl IntoView {
-    let (info, set_info) = signal(Option::<SystemInfo>::None);
-    let (error, set_error) = signal(Option::<String>::None);
-
-    let poll = move || {
-        let Some(token) = auth_token.get_untracked() else {
-            return;
-        };
-        spawn_local(async move {
-            match api::fetch_system_info(&token).await {
-                Ok(next) => {
-                    set_error.set(None);
-                    set_info.set(Some(next));
-                }
-                Err(e) if e == "Unauthorized" => on_unauthorized.run(()),
-                Err(e) => set_error.set(Some(e)),
-            }
-        });
-    };
-
-    // The Interval is dropped with the effect's previous value, stopping polling on unmount.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if auth_token.get().is_some() {
-            poll();
-            Some(Interval::new(2000, poll))
-        } else {
-            None
-        }
-    });
+pub fn SystemInfoCard(auth_token: ReadSignal<Option<String>>) -> impl IntoView {
+    let FeedValue {
+        value: info, error, ..
+    } = use_feed_value::<SystemInfoFeed>(move || auth_token.get().map(|_| NoParams {}));
 
     view! {
         <div class="bg-gray-800 rounded-lg p-5 shadow-lg space-y-4 min-w-0 h-full flex flex-col">
@@ -207,27 +180,21 @@ pub fn ServicesCard(
     let (error, set_error) = signal(Option::<String>::None);
     let (busy, set_busy) = signal(Option::<String>::None);
 
-    let poll = move || {
-        let Some(token) = auth_token.get_untracked() else {
-            return;
-        };
-        spawn_local(async move {
-            match api::fetch_units(&token, true).await {
-                Ok(list) => set_units.set(list),
-                Err(e) if e.contains("Unauthorized") => on_unauthorized.run(()),
-                Err(e) => set_error.set(Some(format!("Failed to load services: {e}"))),
+    let services = use_feed::<SystemdUnitsFeed>(
+        move || {
+            auth_token.get().map(|_| SystemdUnitsParams {
+                keystone_only: true,
+            })
+        },
+        move |event| match event {
+            FeedEvent::Update(response) => {
+                set_error.set(None);
+                set_units.set(response.units);
             }
-        });
-    };
-
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if auth_token.get().is_some() {
-            poll();
-            Some(Interval::new(3000, poll))
-        } else {
-            None
-        }
-    });
+            FeedEvent::Error(e) => set_error.set(Some(format!("Failed to load services: {e}"))),
+            FeedEvent::Ended => {}
+        },
+    );
 
     let run_action = move |name: String, action: ServiceAction| {
         let Some(token) = auth_token.get_untracked() else {
@@ -256,7 +223,7 @@ pub fn ServicesCard(
                 Err(e) => set_error.set(Some(format!("Failed to {} {name}: {e}", action.label()))),
             }
             set_busy.set(None);
-            poll();
+            services.refresh();
         });
     };
 

@@ -1,14 +1,12 @@
 //! Connection tracking table: the connections the router is holding, with
-//! counts by protocol and state, grouping by LAN client, and auto-refresh.
+//! counts by protocol and state, grouping by LAN client, and live updates.
 
-use crate::api;
 use crate::components::rule_table::{FilterBox, format_bytes, format_count, matches_filter};
-use gloo_timers::callback::Interval;
+use crate::live::{FeedEvent, use_feed};
+use keystone_core::live::{ClientsFeed, ConnectionsFeed, NoParams};
 use keystone_core::{Client, ConnectionEntry, ConnectionsResponse};
 use leptos::prelude::*;
 use std::collections::BTreeMap;
-
-const AUTO_REFRESH_MS: u32 = 5000;
 
 /// `address:port`, with IPv6 addresses bracketed. A missing port is shown as
 /// the bare address.
@@ -49,34 +47,48 @@ fn counts<'a>(entries: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
 }
 
 #[component]
-pub fn ConnectionsTab(token: Signal<String>, on_unauthorized: Callback<()>) -> impl IntoView {
-    let reload = RwSignal::new(0);
+pub fn ConnectionsTab(token: Signal<String>) -> impl IntoView {
     let auto_refresh = RwSignal::new(false);
     let group_by_client = RwSignal::new(false);
     let filter = RwSignal::new(String::new());
 
-    let connections = LocalResource::new(move || {
-        let token = token.get();
-        let _ = reload.get();
-        async move { api::fetch_connections(&token).await }
-    });
-    let clients = LocalResource::new(move || {
-        let token = token.get();
-        let _ = reload.get();
-        async move { api::fetch_clients(&token).await }
-    });
-
-    // Auto-refresh: the Effect owns the interval, so turning the option off
-    // (or leaving the page) stops it.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if auto_refresh.get() {
-            Some(Interval::new(AUTO_REFRESH_MS, move || {
-                reload.update(|value| *value += 1);
-            }))
-        } else {
-            None
-        }
-    });
+    // The table is read when the tab opens and on "Refresh", and kept current
+    // while auto-refresh is on. A one-off read subscribes until the first
+    // answer arrives.
+    let connections = RwSignal::new(None::<Result<ConnectionsResponse, String>>);
+    let clients = RwSignal::new(Vec::<Client>::new());
+    let want_connections = RwSignal::new(true);
+    let want_clients = RwSignal::new(true);
+    let wanted = move |once: RwSignal<bool>| {
+        (!token.get().is_empty() && (auto_refresh.get() || once.get())).then_some(NoParams {})
+    };
+    use_feed::<ConnectionsFeed>(
+        move || wanted(want_connections),
+        move |event| match event {
+            FeedEvent::Update(response) => {
+                connections.set(Some(Ok(response)));
+                want_connections.set(false);
+            }
+            FeedEvent::Error(message) => {
+                connections.set(Some(Err(message)));
+                want_connections.set(false);
+            }
+            FeedEvent::Ended => {}
+        },
+    );
+    use_feed::<ClientsFeed>(
+        move || wanted(want_clients),
+        move |event| {
+            if let FeedEvent::Update(response) = event {
+                clients.set(response.clients);
+            }
+            want_clients.set(false);
+        },
+    );
+    let refresh = move || {
+        want_connections.set(true);
+        want_clients.set(true);
+    };
 
     view! {
         <div class="space-y-4">
@@ -96,34 +108,27 @@ pub fn ConnectionsTab(token: Signal<String>, on_unauthorized: Callback<()>) -> i
                         <input type="checkbox" class="rounded"
                             prop:checked=move || auto_refresh.get()
                             on:change=move |ev| auto_refresh.set(event_checked(&ev)) />
-                        "Refresh every 5 s"
+                        "Keep current"
                     </label>
                     <button
                         class="px-3 py-1.5 bg-gray-600 hover:bg-gray-500 text-white rounded text-sm"
-                        on:click=move |_| reload.update(|value| *value += 1)
+                        on:click=move |_| refresh()
                     >
                         "Refresh"
                     </button>
                 </div>
             </div>
 
-            <Suspense fallback=move || view! { <p class="text-gray-400">"Reading the connection table..."</p> }>
-                {move || {
-                    connections.get().map(|result| match result {
-                        Ok(response) => {
-                            // Names are optional: without them rows show addresses.
-                            let client_list = clients.get().and_then(Result::ok).unwrap_or_default();
-                            view! { <ConnectionsBody response=response clients=client_list filter=filter group=group_by_client /> }.into_any()
-                        }
-                        Err(message) => {
-                            if message.contains("Unauthorized") {
-                                on_unauthorized.run(());
-                            }
-                            view! { <p class="text-red-400 text-sm">"Could not read connections: "{message}</p> }.into_any()
-                        }
-                    })
-                }}
-            </Suspense>
+            {move || match connections.get() {
+                None => view! { <p class="text-gray-400">"Reading the connection table..."</p> }.into_any(),
+                // Names are optional: without them rows show addresses.
+                Some(Ok(response)) => view! {
+                    <ConnectionsBody response=response clients=clients.get() filter=filter group=group_by_client />
+                }.into_any(),
+                Some(Err(message)) => view! {
+                    <p class="text-red-400 text-sm">"Could not read connections: "{message}</p>
+                }.into_any(),
+            }}
         </div>
     }
 }

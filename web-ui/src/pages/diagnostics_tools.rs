@@ -2,16 +2,15 @@
 
 use crate::api;
 use crate::components::form_utils::event_target_value;
-use gloo_timers::callback::{Interval, Timeout};
+use crate::live::{FeedEvent, use_feed};
+use gloo_timers::callback::Timeout;
 use keystone_core::diagnostics::{
     DiagnosticOutcome, DiagnosticRequest, DnsRecordType, IpFamily, PING_MAX_COUNT,
     TRACEROUTE_MAX_HOPS,
 };
+use keystone_core::live::{DiagnosticFeed, DiagnosticParams};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-
-/// How often the page asks the daemon for new output.
-const POLL_MS: u32 = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
@@ -151,7 +150,6 @@ pub fn DiagnosticsToolsPage(
     // `starting` covers the request that starts a run; `polling` the run itself.
     let starting = RwSignal::new(false);
     let polling = RwSignal::new(false);
-    let in_flight = StoredValue::new(false);
     let job = StoredValue::new(None::<String>);
     let cursor = StoredValue::new(0u64);
     let error = RwSignal::new(None::<String>);
@@ -185,52 +183,36 @@ pub fn DiagnosticsToolsPage(
         }
     };
 
-    let poll = move || {
-        if !polling.get_untracked() || in_flight.get_value() {
-            return;
-        }
-        let (Some(id), token_value) = (job.get_value(), token.get_untracked()) else {
-            return;
-        };
-        in_flight.set_value(true);
-        let after = cursor.get_value();
-        spawn_local(async move {
-            // A reply for a run that was replaced meanwhile is dropped.
-            let requested = id.clone();
-            let current = move || job.get_value().as_deref() == Some(requested.as_str());
-            match api::fetch_diagnostic(&token_value, &id, after).await {
-                Ok(progress) if current() => {
-                    cursor.set_value(progress.next);
-                    if command.with_untracked(Option::is_none) {
-                        command.set(Some(progress.command));
-                    }
-                    if !progress.output.is_empty() {
-                        output.update(|text| text.push_str(&progress.output));
-                    }
-                    if progress.outcome.is_some() {
-                        polling.set(false);
-                        outcome.set(progress.outcome);
-                    }
+    // The run's output arrives as it is written, until its outcome.
+    use_feed::<DiagnosticFeed>(
+        move || {
+            let running = polling.get() && !token.get().is_empty();
+            running
+                .then(|| job.get_value())
+                .flatten()
+                .map(|id| DiagnosticParams {
+                    id,
+                    after: cursor.get_value(),
+                })
+        },
+        move |event| match event {
+            FeedEvent::Update(progress) => {
+                cursor.set_value(progress.next);
+                if command.with_untracked(Option::is_none) {
+                    command.set(Some(progress.command));
                 }
-                Ok(_) => {}
-                Err(message) if current() => {
+                if !progress.output.is_empty() {
+                    output.update(|text| text.push_str(&progress.output));
+                }
+                if progress.outcome.is_some() {
                     polling.set(false);
-                    report(message);
+                    outcome.set(progress.outcome);
                 }
-                Err(_) => {}
             }
-            in_flight.set_value(false);
-        });
-    };
-
-    // The Effect keeps the Interval alive while the page is shown.
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            Some(Interval::new(POLL_MS, poll))
-        }
-    });
+            FeedEvent::Error(message) => report(message),
+            FeedEvent::Ended => polling.set(false),
+        },
+    );
 
     // Keep the newest output in view.
     Effect::new(move |_| {

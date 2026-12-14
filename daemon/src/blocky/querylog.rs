@@ -4,6 +4,10 @@
 //! Go's `encoding/csv` quoting. The daemon only reads these files; Blocky owns
 //! them. Newest files are read first, and each request reads at most a fixed
 //! number of bytes and returns at most a fixed number of rows.
+//!
+//! Every response carries a cursor: the newest file and the end of its last
+//! complete line. Reading after a cursor returns only the queries logged
+//! since, which is how the live query log follows Blocky.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -66,11 +70,7 @@ pub fn read_with_limits(
     leases: &[DhcpLease],
     limits: Limits,
 ) -> BlockyQueryLogResponse {
-    let mut response = BlockyQueryLogResponse {
-        entries: Vec::new(),
-        truncated: false,
-        warnings: Vec::new(),
-    };
+    let mut response = empty_response();
     let files = match log_files(dir) {
         Ok(files) => files,
         Err(error) if error.kind() == ErrorKind::NotFound => return response,
@@ -82,31 +82,143 @@ pub fn read_with_limits(
         }
     };
 
+    let starts: Vec<_> = files.into_iter().map(|path| (path, 0)).collect();
+    read_files(&starts, filter, leases, limits, &mut response);
+    response
+}
+
+/// Entries logged after `cursor` that match `filter`, newest first. Files
+/// newer than the cursor's are read whole; the cursor's own file from the
+/// cursor on. If more was logged than the byte limit allows, the newest part
+/// is read and the response is marked truncated.
+pub fn read_after(
+    dir: &Path,
+    cursor: &LogCursor,
+    filter: &QueryLogFilter,
+    leases: &[DhcpLease],
+    limits: Limits,
+) -> BlockyQueryLogResponse {
+    let mut response = empty_response();
+    response.next_cursor = Some(cursor.to_string());
+    let files = match log_files(dir) {
+        Ok(files) => files,
+        Err(error) if error.kind() == ErrorKind::NotFound => return response,
+        Err(error) => {
+            response
+                .warnings
+                .push(format!("could not list the query log: {error}"));
+            return response;
+        }
+    };
+    let starts: Vec<_> = files
+        .into_iter()
+        .filter_map(|path| {
+            let name = file_name(&path);
+            match name.as_str().cmp(cursor.file.as_str()) {
+                std::cmp::Ordering::Less => None,
+                std::cmp::Ordering::Equal => Some((path, cursor.offset)),
+                std::cmp::Ordering::Greater => Some((path, 0)),
+            }
+        })
+        .collect();
+    read_files(&starts, filter, leases, limits, &mut response);
+    response
+}
+
+/// A position in the query log: the end of the last complete line read from
+/// one daily file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogCursor {
+    file: String,
+    offset: u64,
+}
+
+impl std::str::FromStr for LogCursor {
+    type Err = &'static str;
+
+    /// `YYYY-MM-DD_ALL.log:<offset>`, as [`LogCursor`]'s `Display` writes it.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (file, offset) = text.rsplit_once(':').ok_or("cursor needs a position")?;
+        if !is_daily_log_name(file) {
+            return Err("cursor names no query log file");
+        }
+        let offset = offset
+            .parse()
+            .map_err(|_| "cursor position is not a number")?;
+        Ok(LogCursor {
+            file: file.to_string(),
+            offset,
+        })
+    }
+}
+
+impl std::fmt::Display for LogCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.file, self.offset)
+    }
+}
+
+fn empty_response() -> BlockyQueryLogResponse {
+    BlockyQueryLogResponse {
+        entries: Vec::new(),
+        truncated: false,
+        warnings: Vec::new(),
+        next_cursor: None,
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Read `files` (newest first, each from its start offset) into `response`
+/// until the row or byte limit, newest entries first. The cursor moves to the
+/// end of the newest file; if that file cannot be read, it stays, so nothing
+/// is skipped or read twice.
+fn read_files(
+    files: &[(PathBuf, u64)],
+    filter: &QueryLogFilter,
+    leases: &[DhcpLease],
+    limits: Limits,
+    response: &mut BlockyQueryLogResponse,
+) {
     let names = lease_hostnames(leases);
     let mut budget = limits.bytes;
     let mut malformed = 0usize;
-    'files: for path in &files {
+    'files: for (index, (path, offset)) in files.iter().enumerate() {
         if budget == 0 {
             response.truncated = true;
             break;
         }
-        let (text, read, whole) = match read_tail(path, budget) {
-            Ok(read) => read,
+        let chunk = match read_from(path, *offset, budget) {
+            Ok(chunk) => chunk,
             Err(error) => {
-                response.warnings.push(format!(
-                    "could not read {}: {error}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ));
+                response
+                    .warnings
+                    .push(format!("could not read {}: {error}", file_name(path)));
+                if index == 0 {
+                    break;
+                }
                 continue;
             }
         };
-        budget = budget.saturating_sub(read);
-        if !whole {
+        if index == 0 {
+            let cursor = LogCursor {
+                file: file_name(path),
+                offset: chunk.end,
+            };
+            response.next_cursor = Some(cursor.to_string());
+        }
+        budget = budget.saturating_sub(chunk.read);
+        if !chunk.whole {
             // Older rows exist beyond the byte limit and were not read.
             response.truncated = true;
         }
 
-        for record in parse_records(&text).iter().rev() {
+        for record in parse_records(&chunk.text).iter().rev() {
             let Some(entry) = entry_from_record(record, &names) else {
                 malformed += 1;
                 continue;
@@ -127,7 +239,6 @@ pub fn read_with_limits(
             .warnings
             .push(format!("{malformed} malformed log lines were skipped"));
     }
-    response
 }
 
 /// Daily log files in `dir`, newest first. Names sort by date.
@@ -162,29 +273,51 @@ fn is_daily_log_name(name: &str) -> bool {
         && &name[10..] == "_ALL.log"
 }
 
-/// The last `max_bytes` of the file, starting at a line boundary. Returns the
-/// text, the number of bytes read from the file, and whether the whole file
-/// was read.
-fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<(String, u64, bool)> {
+/// Complete lines read from one file.
+struct Chunk {
+    text: String,
+    /// Bytes read from the file.
+    read: u64,
+    /// Whether reading started at the requested offset rather than later, to
+    /// stay within the byte limit.
+    whole: bool,
+    /// File offset just past the last complete line read.
+    end: u64,
+}
+
+/// The complete lines of the file from `offset` to its end, or only the last
+/// `max_bytes` of them. A line still being written is left for the next read.
+/// An offset past the end means the file was replaced, so it is read from the
+/// start.
+fn read_from(path: &Path, offset: u64, max_bytes: u64) -> std::io::Result<Chunk> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
-    let start = length.saturating_sub(max_bytes);
+    let offset = if offset > length { 0 } else { offset };
+    let start = offset.max(length.saturating_sub(max_bytes));
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    file.take(length - start).read_to_end(&mut bytes)?;
 
-    // Unless the read starts at the beginning, its first line may begin in the
-    // middle of a record. Drop it.
-    let usable = if start > 0 {
-        match bytes.iter().position(|byte| *byte == b'\n') {
-            Some(position) => &bytes[position + 1..],
-            None => &[],
-        }
+    // Unless the read starts at the offset, which is a line boundary, its
+    // first line may begin in the middle of a record. Drop it.
+    let skip = if start > offset {
+        bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |position| position + 1)
     } else {
-        &bytes[..]
+        0
     };
-    let text = String::from_utf8_lossy(usable).into_owned();
-    Ok((text, bytes.len() as u64, start == 0))
+    let stop = bytes[skip..]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(skip, |position| skip + position + 1);
+    Ok(Chunk {
+        text: String::from_utf8_lossy(&bytes[skip..stop]).into_owned(),
+        read: bytes.len() as u64,
+        whole: start == offset,
+        end: start + stop as u64,
+    })
 }
 
 /// Split CSV text into records of fields. Fields are separated by tabs and
@@ -548,6 +681,166 @@ mod tests {
         assert!(response.truncated);
         let times: Vec<_> = response.entries.iter().map(|e| e.time.as_str()).collect();
         assert_eq!(times, vec!["2026-10-14 08:00:04", "2026-10-14 08:00:03"]);
+    }
+
+    fn append(path: &Path, text: &str) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    fn times(response: &BlockyQueryLogResponse) -> Vec<&str> {
+        response.entries.iter().map(|e| e.time.as_str()).collect()
+    }
+
+    fn cursor_of(response: &BlockyQueryLogResponse) -> LogCursor {
+        response.next_cursor.as_deref().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn following_returns_only_new_queries_across_midnight() {
+        let scratch = Scratch::new();
+        let today = scratch.0.join("2026-10-14_ALL.log");
+        let filter = QueryLogFilter::default();
+        append(
+            &today,
+            &line(
+                "2026-10-14 23:58:00",
+                "10.0.0.2",
+                "",
+                "a.example",
+                "RESOLVED",
+            ),
+        );
+
+        let first = read_query_log(&scratch.0, &filter, &[]);
+        assert_eq!(times(&first), ["2026-10-14 23:58:00"]);
+        let cursor = cursor_of(&first);
+
+        let nothing = read_after(&scratch.0, &cursor, &filter, &[], Limits::default());
+        assert!(nothing.entries.is_empty());
+        assert_eq!(cursor_of(&nothing), cursor);
+
+        // A line Blocky is still writing waits for its newline.
+        let late = line(
+            "2026-10-14 23:59:00",
+            "10.0.0.2",
+            "",
+            "b.example",
+            "RESOLVED",
+        );
+        let (head, tail) = late.split_at(20);
+        append(&today, head);
+        let partial = read_after(&scratch.0, &cursor, &filter, &[], Limits::default());
+        assert!(partial.entries.is_empty());
+        assert_eq!(cursor_of(&partial), cursor);
+        append(&today, tail);
+
+        append(
+            &scratch.0.join("2026-10-15_ALL.log"),
+            &line(
+                "2026-10-15 00:00:01",
+                "10.0.0.3",
+                "",
+                "c.example",
+                "BLOCKED",
+            ),
+        );
+        let new = read_after(&scratch.0, &cursor, &filter, &[], Limits::default());
+        assert_eq!(times(&new), ["2026-10-15 00:00:01", "2026-10-14 23:59:00"]);
+        let cursor = cursor_of(&new);
+        assert_eq!(cursor.file, "2026-10-15_ALL.log");
+
+        let again = read_after(&scratch.0, &cursor, &filter, &[], Limits::default());
+        assert!(again.entries.is_empty());
+    }
+
+    #[test]
+    fn following_applies_the_filter_and_survives_a_replaced_file() {
+        let scratch = Scratch::new();
+        let today = scratch.0.join("2026-10-14_ALL.log");
+        let blocked = QueryLogFilter {
+            blocked_only: true,
+            ..QueryLogFilter::default()
+        };
+        append(
+            &today,
+            &line(
+                "2026-10-14 08:00:00",
+                "10.0.0.2",
+                "",
+                "a.example",
+                "RESOLVED",
+            ),
+        );
+        append(
+            &today,
+            &line(
+                "2026-10-14 08:00:01",
+                "10.0.0.2",
+                "",
+                "b.example",
+                "RESOLVED",
+            ),
+        );
+        let cursor = cursor_of(&read_query_log(&scratch.0, &blocked, &[]));
+
+        append(
+            &today,
+            &line(
+                "2026-10-14 08:00:02",
+                "10.0.0.2",
+                "",
+                "ads.example",
+                "BLOCKED",
+            ),
+        );
+        append(
+            &today,
+            &line(
+                "2026-10-14 08:00:03",
+                "10.0.0.2",
+                "",
+                "c.example",
+                "RESOLVED",
+            ),
+        );
+        let new = read_after(&scratch.0, &cursor, &blocked, &[], Limits::default());
+        assert_eq!(times(&new), ["2026-10-14 08:00:02"]);
+
+        // A shorter file than the cursor is a new file: read from its start.
+        fs::write(
+            &today,
+            line(
+                "2026-10-14 09:00:00",
+                "10.0.0.2",
+                "",
+                "x.example",
+                "BLOCKED",
+            ),
+        )
+        .unwrap();
+        let replaced = read_after(
+            &scratch.0,
+            &cursor_of(&new),
+            &blocked,
+            &[],
+            Limits::default(),
+        );
+        assert_eq!(times(&replaced), ["2026-10-14 09:00:00"]);
+    }
+
+    #[test]
+    fn cursors_name_a_daily_file_and_a_position() {
+        let cursor: LogCursor = "2026-10-14_ALL.log:1234".parse().unwrap();
+        assert_eq!(cursor.to_string(), "2026-10-14_ALL.log:1234");
+        assert!("../etc/passwd:1".parse::<LogCursor>().is_err());
+        assert!("2026-10-14_ALL.log".parse::<LogCursor>().is_err());
+        assert!("2026-10-14_ALL.log:-1".parse::<LogCursor>().is_err());
     }
 
     #[test]

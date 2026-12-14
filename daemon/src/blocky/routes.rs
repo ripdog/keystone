@@ -6,7 +6,7 @@
 //! - `POST /blocky/pause`: pause blocking for some minutes, or resume
 //! - `POST /blocky/refresh-lists`: download the lists again
 //! - `POST /blocky/flush-cache`: empty Blocky's answer cache
-//! - `GET /blocky/querylog`: filtered query log
+//! - `GET /blocky/querylog`: filtered query log, or the queries since a cursor
 //!
 //! Only the configuration routes change what is applied. Pause, refresh, flush
 //! and the query log are runtime actions and do not create snapshots.
@@ -35,7 +35,7 @@ use super::api;
 use super::apply::{apply_saved, binary_installed, binary_message, read_status, service_active};
 use super::config::{BLOCKY_QUERY_LOG_DIR, dnsmasq_link_errors, validate_config};
 use super::db::{load_blocky_config, save_blocky_config};
-use super::querylog::{QueryLogFilter, read_query_log};
+use super::querylog::{Limits, LogCursor, QueryLogFilter, read_after, read_query_log};
 use crate::db::Database;
 use crate::snapshots;
 use crate::{Actor, AppError};
@@ -241,12 +241,21 @@ struct QueryLogParams {
     q: Option<String>,
     #[serde(default)]
     blocked: bool,
+    /// Only queries logged after this cursor (a response's `next_cursor`).
+    after: Option<String>,
 }
 
 /// GET /blocky/querylog - recent queries, newest first, with optional filters.
 async fn get_query_log(
     Query(params): Query<QueryLogParams>,
 ) -> Result<Json<BlockyQueryLogResponse>, (StatusCode, String)> {
+    let after = match params.after.as_deref() {
+        None => None,
+        Some(text) => Some(
+            text.parse::<LogCursor>()
+                .map_err(|message| (StatusCode::BAD_REQUEST, message.to_string()))?,
+        ),
+    };
     let filter = query_log_filter(params)?;
     let response = tokio::task::spawn_blocking(move || {
         let leases = match crate::dnsmasq::leases::get_active_leases() {
@@ -256,7 +265,11 @@ async fn get_query_log(
                 Vec::new()
             }
         };
-        read_query_log(Path::new(BLOCKY_QUERY_LOG_DIR), &filter, &leases)
+        let dir = Path::new(BLOCKY_QUERY_LOG_DIR);
+        match after {
+            Some(cursor) => read_after(dir, &cursor, &filter, &leases, Limits::default()),
+            None => read_query_log(dir, &filter, &leases),
+        }
     })
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -303,6 +316,7 @@ mod tests {
             client: client.map(str::to_string),
             q: q.map(str::to_string),
             blocked,
+            after: None,
         }
     }
 

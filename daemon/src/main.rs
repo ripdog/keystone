@@ -25,6 +25,7 @@ mod firewall;
 mod gateway;
 mod interface_rename;
 mod interfaces;
+mod live;
 mod log_level;
 mod logs;
 mod mdns;
@@ -379,6 +380,14 @@ async fn main() -> anyhow::Result<()> {
         ))
         .with_state(state.clone());
 
+    // Live update feeds read the authenticated routes in process, through the
+    // same authentication but without request tracing.
+    let feeds = protected
+        .clone()
+        .with_state(state.clone())
+        .merge(logs_app.clone());
+    let live_app = live::routes(live::LiveState::new(state.clone(), feeds));
+
     let app = Router::new()
         .route("/health", get(health_check))
         .route(Login::PATH, post(login))
@@ -390,7 +399,8 @@ async fn main() -> anyhow::Result<()> {
         // reliably extract State<Arc<AppState>>.
         .with_state(state)
         .layer(TraceLayer::new_for_http())
-        .merge(logs_app);
+        .merge(logs_app)
+        .merge(live_app);
 
     // Check for development mode (HTTP listener instead of Unix socket)
     let dev_mode = std::env::var("KEYSTONE_DEV").is_ok();
@@ -453,7 +463,8 @@ async fn main() -> anyhow::Result<()> {
                 if let Err(err) = hyper_util::server::conn::auto::Builder::new(
                     hyper_util::rt::TokioExecutor::new(),
                 )
-                .serve_connection(socket, hyper_service)
+                // Upgrades carry the live updates WebSocket.
+                .serve_connection_with_upgrades(socket, hyper_service)
                 .await
                 {
                     error!("Error serving connection: {:?}", err);

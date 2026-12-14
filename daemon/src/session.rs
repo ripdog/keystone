@@ -436,25 +436,38 @@ pub(crate) async fn auth_middleware(
         // Use a status code that indicates "setup required".
         return Err(StatusCode::PRECONDITION_REQUIRED);
     }
-    if let Some(claims) = session_claims(&state.auth, request.headers()) {
-        let revision = state
-            .db
-            .get_auth_revision(claims.uid)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if let Some((username, version)) = revision
-            && username == claims.sub
-            && version == claims.version
-        {
-            // Every line the handler logs names the caller.
-            let span = tracing::info_span!("user", name = %claims.sub);
-            request.extensions_mut().insert(Actor(claims.sub));
-            return Ok(next.run(request).instrument(span).await);
-        }
+    if let Some(user) = current_user(&state, request.headers()).await? {
+        // Every line the handler logs names the caller.
+        let span = tracing::info_span!("user", name = %user);
+        request.extensions_mut().insert(Actor(user));
+        return Ok(next.run(request).instrument(span).await);
     }
 
     warn!("Unauthorized request - invalid or missing token");
     Err(StatusCode::UNAUTHORIZED)
+}
+
+/// The user whose current session `headers` present (see
+/// [`session_claims`]), or `None` when they present none, or one that was
+/// revoked by a logout elsewhere, a password change or the user's deletion.
+pub(crate) async fn current_user(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<String>, StatusCode> {
+    let Some(claims) = session_claims(&state.auth, headers) else {
+        return Ok(None);
+    };
+    let revision = state
+        .db
+        .get_auth_revision(claims.uid)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(match revision {
+        Some((username, version)) if username == claims.sub && version == claims.version => {
+            Some(claims.sub)
+        }
+        _ => None,
+    })
 }
 
 #[cfg(test)]

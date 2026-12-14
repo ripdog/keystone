@@ -13,7 +13,7 @@ keystone-core = { path = "../core" }
 tokio.workspace = true
 
 # Web framework
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
 tower.workspace = true
 tower-http = { workspace = true, features = ["trace"] }
 hyper.workspace = true
@@ -67,3 +67,8 @@ zbus = "6"
 [[bin]]
 name = "keystone-daemon"
 path = "src/main.rs"
+
+[dev-dependencies]
+# Already in the tree through axum's WebSocket support; drives the live socket in tests.
+tokio-tungstenite = "0.29"
+futures-util = "0.3"

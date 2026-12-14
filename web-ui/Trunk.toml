@@ -19,7 +19,14 @@ addresses = ["127.0.0.1"]
 port = 8080
 open = false
 
-# Proxy API requests to the daemon (running with KEYSTONE_DEV=1)
+# Proxy API requests to the daemon (running with KEYSTONE_DEV=1). The live
+# updates socket needs its own WebSocket proxy, listed first so it matches
+# before the general one.
+[[proxy]]
+backend = "ws://127.0.0.1:3000/live"
+rewrite = "/api/live"
+ws = true
+
 [[proxy]]
 backend = "http://127.0.0.1:3000/"
 rewrite = "/api/"

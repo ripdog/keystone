@@ -20,6 +20,8 @@ use hyper_util::rt::TokioIo;
 #[cfg(feature = "server")]
 use keystone_core::api::CLIENT_IP_HEADER;
 #[cfg(feature = "server")]
+use keystone_core::live::LIVE_PATH;
+#[cfg(feature = "server")]
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -289,6 +291,27 @@ fn client_ip(peer: SocketAddr, headers: &axum::http::HeaderMap) -> IpAddr {
 
 #[cfg(feature = "server")]
 async fn proxy_to_daemon(req: Request) -> Result<Response, StatusCode> {
+    forward_to_daemon(std::path::Path::new(DAEMON_SOCKET), req).await
+}
+
+/// Whether a request asks to switch to the WebSocket protocol.
+#[cfg(feature = "server")]
+fn wants_websocket(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+}
+
+/// Send `req` to the daemon listening on `socket` and return its response.
+/// A WebSocket upgrade to the live-updates path is passed through: once the
+/// daemon switches protocols, bytes are copied both ways until either side
+/// closes. Other upgrades are not forwarded.
+#[cfg(feature = "server")]
+async fn forward_to_daemon(
+    socket: &std::path::Path,
+    mut req: Request,
+) -> Result<Response, StatusCode> {
     // Keep the query string: several daemon endpoints require it.
     let uri = req
         .uri()
@@ -297,7 +320,16 @@ async fn proxy_to_daemon(req: Request) -> Result<Response, StatusCode> {
         .unwrap_or("/");
     let path = uri.strip_prefix("/api").unwrap_or(uri).to_string();
 
-    let stream = UnixStream::connect(DAEMON_SOCKET).await.map_err(|e| {
+    let upgrade = if wants_websocket(req.headers()) {
+        if req.uri().path().strip_prefix("/api") != Some(LIVE_PATH) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Some(hyper::upgrade::on(&mut req))
+    } else {
+        None
+    };
+
+    let stream = UnixStream::connect(socket).await.map_err(|e| {
         error!("Failed to connect to daemon socket: {e}");
         StatusCode::BAD_GATEWAY
     })?;
@@ -306,7 +338,7 @@ async fn proxy_to_daemon(req: Request) -> Result<Response, StatusCode> {
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     tokio::spawn(async move {
-        if let Err(e) = conn.await {
+        if let Err(e) = conn.with_upgrades().await {
             error!("Daemon connection error: {e}");
         }
     });
@@ -333,10 +365,26 @@ async fn proxy_to_daemon(req: Request) -> Result<Response, StatusCode> {
         .header("Host", "localhost")
         .body(body)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let response = sender
+    let mut response = sender
         .send_request(new_req)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
+
+    if let Some(browser) = upgrade
+        && response.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        let daemon = hyper::upgrade::on(&mut response);
+        tokio::spawn(async move {
+            match tokio::try_join!(browser, daemon) {
+                Ok((browser, daemon)) => {
+                    let mut browser = TokioIo::new(browser);
+                    let mut daemon = TokioIo::new(daemon);
+                    let _ = tokio::io::copy_bidirectional(&mut browser, &mut daemon).await;
+                }
+                Err(e) => warn!("Live updates upgrade failed: {e}"),
+            }
+        });
+    }
     Ok(response.map(Body::new))
 }
 
@@ -432,6 +480,126 @@ mod tests {
                 .any(|socket| socket.ip().to_string() == "fe80::1")
         );
         assert!(notification_addresses_to_bind(&addresses, false).is_empty());
+    }
+
+    /// A daemon on a scratch Unix socket that accepts any WebSocket upgrade
+    /// and then echoes what it receives.
+    async fn echoing_daemon() -> std::path::PathBuf {
+        use hyper::service::service_fn;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let path = std::env::temp_dir().join(format!(
+            "keystone-proxy-test-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let service = service_fn(
+                        |mut req: hyper::Request<hyper::body::Incoming>| async move {
+                            let upgrade = hyper::upgrade::on(&mut req);
+                            tokio::spawn(async move {
+                                let mut io = TokioIo::new(upgrade.await.unwrap());
+                                let mut buffer = [0u8; 4];
+                                while io.read_exact(&mut buffer).await.is_ok() {
+                                    io.write_all(&buffer).await.unwrap();
+                                }
+                            });
+                            Ok::<_, std::convert::Infallible>(
+                                hyper::Response::builder()
+                                    .status(StatusCode::SWITCHING_PROTOCOLS)
+                                    .header("connection", "upgrade")
+                                    .header("upgrade", "websocket")
+                                    .body(http_body_util::Empty::<axum::body::Bytes>::new())
+                                    .unwrap(),
+                            )
+                        },
+                    );
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .with_upgrades()
+                        .await;
+                });
+            }
+        });
+        path
+    }
+
+    /// The proxy in front of `socket`, served on a loopback port.
+    async fn proxy_in_front_of(socket: std::path::PathBuf) -> SocketAddr {
+        let router = Router::new().route(
+            "/api/{*path}",
+            any(move |req: Request| {
+                let socket = socket.clone();
+                async move { forward_to_daemon(&socket, req).await }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        address
+    }
+
+    fn upgrade_request(path: &str) -> String {
+        format!(
+            "GET {path} HTTP/1.1\r\nHost: router\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        )
+    }
+
+    /// Read a response head, up to and including the blank line.
+    async fn response_head(stream: &mut TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).await.unwrap();
+            head.push(byte[0]);
+        }
+        String::from_utf8(head).unwrap()
+    }
+
+    #[tokio::test]
+    async fn live_updates_upgrade_is_passed_through_both_ways() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let socket = echoing_daemon().await;
+        let address = proxy_in_front_of(socket.clone()).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(upgrade_request(&format!("/api{LIVE_PATH}")).as_bytes())
+            .await
+            .unwrap();
+        let head = response_head(&mut stream).await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+
+        stream.write_all(b"ping").await.unwrap();
+        let mut reply = [0u8; 4];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"ping");
+        std::fs::remove_file(socket).unwrap();
+    }
+
+    #[tokio::test]
+    async fn upgrades_elsewhere_are_refused() {
+        use tokio::io::AsyncWriteExt;
+
+        let socket = echoing_daemon().await;
+        let address = proxy_in_front_of(socket.clone()).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(upgrade_request("/api/dashboard").as_bytes())
+            .await
+            .unwrap();
+        let head = response_head(&mut stream).await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        std::fs::remove_file(socket).unwrap();
     }
 
     #[tokio::test]

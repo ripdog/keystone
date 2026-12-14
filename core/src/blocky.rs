@@ -206,6 +206,10 @@ pub struct BlockyQueryLogResponse {
     pub truncated: bool,
     /// Why the log is incomplete, for example unreadable files.
     pub warnings: Vec<String>,
+    /// Pass as `after` to read only the queries logged since. `None` when
+    /// nothing has been logged yet.
+    #[serde(default)]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

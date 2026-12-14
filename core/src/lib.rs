@@ -11,6 +11,7 @@ pub mod blocky;
 pub mod capture;
 pub mod changes;
 pub mod diagnostics;
+pub mod live;
 pub mod notifications;
 pub mod sqm;
 pub mod upnp;

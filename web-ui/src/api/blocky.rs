@@ -2,8 +2,8 @@
 
 use keystone_core::api::{PauseBlocky, SaveBlockyConfig};
 use keystone_core::blocky::{
-    BlockyActionResponse, BlockyConfig, BlockyPauseRequest, BlockyQueryLogResponse,
-    BlockyStateResponse, BlockyStatusResponse, SaveBlockyConfigRequest,
+    BlockyActionResponse, BlockyConfig, BlockyPauseRequest, BlockyStateResponse,
+    SaveBlockyConfigRequest,
 };
 
 use super::client::{call, get, post_empty};
@@ -21,11 +21,6 @@ pub async fn save_blocky_config(token: &str, config: BlockyConfig) -> Result<(),
     } else {
         Err(response.message)
     }
-}
-
-/// Fetch the service state and Blocky's blocking state.
-pub async fn fetch_blocky_status(token: &str) -> Result<BlockyStatusResponse, String> {
-    get("/api/blocky/status", token).await
 }
 
 /// Pause blocking for `minutes`, or resume it when `minutes` is `None`.
@@ -52,58 +47,4 @@ pub struct QueryLogQuery {
     pub client: String,
     pub domain: String,
     pub blocked_only: bool,
-}
-
-/// Fetch recent queries matching `query`, newest first.
-pub async fn fetch_query_log(
-    token: &str,
-    query: &QueryLogQuery,
-) -> Result<BlockyQueryLogResponse, String> {
-    let mut params = Vec::new();
-    if !query.client.trim().is_empty() {
-        params.push(format!(
-            "client={}",
-            encode_query_value(query.client.trim())
-        ));
-    }
-    if !query.domain.trim().is_empty() {
-        params.push(format!("q={}", encode_query_value(query.domain.trim())));
-    }
-    if query.blocked_only {
-        params.push("blocked=true".to_string());
-    }
-    let url = if params.is_empty() {
-        "/api/blocky/querylog".to_string()
-    } else {
-        format!("/api/blocky/querylog?{}", params.join("&"))
-    };
-    get(&url, token).await
-}
-
-/// Percent-encode a query-string value. Everything except unreserved
-/// characters is escaped, so that domain filters cannot change the query.
-fn encode_query_value(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                encoded.push(byte as char)
-            }
-            other => encoded.push_str(&format!("%{other:02X}")),
-        }
-    }
-    encoded
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn query_values_escape_separators() {
-        assert_eq!(encode_query_value("ads.example"), "ads.example");
-        assert_eq!(encode_query_value("a&blocked=false"), "a%26blocked%3Dfalse");
-        assert_eq!(encode_query_value("10.0.0.2"), "10.0.0.2");
-        assert_eq!(encode_query_value("a b"), "a%20b");
-    }
 }

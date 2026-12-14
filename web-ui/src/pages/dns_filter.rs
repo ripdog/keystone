@@ -13,20 +13,17 @@ use crate::api::QueryLogQuery;
 use crate::components::form_utils::{event_target_checked, event_target_value};
 use crate::components::use_config_changed;
 use crate::components::use_toasts;
-use gloo_timers::callback::Interval;
+use crate::live::{FeedEvent, use_feed};
 use keystone_core::blocky::{
     BLOCKY_DEFAULT_SELECTOR, BlockyBlockType, BlockyClientGroups, BlockyConfig, BlockyGroup,
-    BlockyQueryLogEntry, BlockyQueryLogResponse, BlockyStateResponse, BlockyStatusResponse,
-    BlockyUpstreamStrategy,
+    BlockyQueryLogEntry, BlockyStateResponse, BlockyStatusResponse, BlockyUpstreamStrategy,
+};
+use keystone_core::live::{
+    BlockyStatusFeed, ClientsFeed, DnsQueryLogFeed, DnsQueryLogParams, NoParams,
 };
 use keystone_core::{Client, DnsmasqUpstreamMode};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-
-/// How often the status panel is refreshed.
-const STATUS_REFRESH_MS: u32 = 5_000;
-/// How often the LAN client list is refreshed, to name clients.
-const CLIENTS_REFRESH_MS: u32 = 30_000;
 
 const LABEL: &str = "block text-gray-300 mb-2";
 const HELP: &str = "text-sm text-gray-500 mt-1";
@@ -514,7 +511,7 @@ pub fn DnsFilterPage(
                         <GroupsTab form=form />
                     </Show>
                     <Show when=move || tab.get() == Tab::Clients>
-                        <ClientsTab form=form token=token on_unauthorized=on_unauthorized />
+                        <ClientsTab form=form token=token />
                     </Show>
                     <div class="flex justify-end">
                         <button
@@ -751,33 +748,16 @@ fn TextAreaField(label: &'static str, value: RwSignal<String>) -> impl IntoView 
 // ============================================================================
 
 #[component]
-fn ClientsTab(
-    form: FormState,
-    token: Signal<String>,
-    on_unauthorized: Callback<()>,
-) -> impl IntoView {
+fn ClientsTab(form: FormState, token: Signal<String>) -> impl IntoView {
     let known = RwSignal::new(Vec::<Client>::new());
-    let poll_clients = move || {
-        let token_val = token.get_untracked();
-        if token_val.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            match api::fetch_clients(&token_val).await {
-                Ok(list) => known.set(list),
-                Err(e) if e.contains("Unauthorized") => on_unauthorized.run(()),
-                Err(_) => {}
+    use_feed::<ClientsFeed>(
+        move || (!token.get().is_empty()).then_some(NoParams {}),
+        move |event| {
+            if let FeedEvent::Update(response) = event {
+                known.set(response.clients);
             }
-        });
-    };
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            poll_clients();
-            Some(Interval::new(CLIENTS_REFRESH_MS, poll_clients))
-        }
-    });
+        },
+    );
 
     let add_client = move |_| {
         let first = form.group_names().into_iter().take(1).collect::<Vec<_>>();
@@ -902,27 +882,14 @@ fn StatusPanel(token: Signal<String>, on_unauthorized: Callback<()>) -> impl Int
     let action_message = RwSignal::new(Option::<String>::None);
     let busy = RwSignal::new(false);
 
-    let poll = move || {
-        let token_val = token.get_untracked();
-        if token_val.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            match api::fetch_blocky_status(&token_val).await {
-                Ok(next) => status.set(Some(next)),
-                Err(e) if e.contains("Unauthorized") => on_unauthorized.run(()),
-                Err(e) => action_error.set(Some(e)),
-            }
-        });
-    };
-    Effect::new(move |_prev: Option<Option<Interval>>| {
-        if token.get().is_empty() {
-            None
-        } else {
-            poll();
-            Some(Interval::new(STATUS_REFRESH_MS, poll))
-        }
-    });
+    let feed = use_feed::<BlockyStatusFeed>(
+        move || (!token.get().is_empty()).then_some(NoParams {}),
+        move |event| match event {
+            FeedEvent::Update(next) => status.set(Some(next)),
+            FeedEvent::Error(e) => action_error.set(Some(e)),
+            FeedEvent::Ended => {}
+        },
+    );
 
     // Runs a runtime action and shows its result. Runtime actions are not
     // configuration: they take effect at once and create no snapshot.
@@ -944,7 +911,7 @@ fn StatusPanel(token: Signal<String>, on_unauthorized: Callback<()>) -> impl Int
                 Err(e) => action_error.set(Some(e)),
             }
             busy.set(false);
-            poll();
+            feed.refresh();
         });
     };
 
@@ -1018,6 +985,18 @@ fn StatusPanel(token: Signal<String>, on_unauthorized: Callback<()>) -> impl Int
 // Query log
 // ============================================================================
 
+/// Rows the query log keeps, newest first. Matches the daemon's limit for
+/// one read, so following never shows more than a search would.
+const QUERY_LOG_ROWS: usize = 1000;
+
+/// One row of the query log, numbered so the table can add new rows without
+/// rebuilding the others.
+#[derive(Clone)]
+struct QueryRow {
+    key: u64,
+    entry: BlockyQueryLogEntry,
+}
+
 #[component]
 fn QueryLogPanel(
     token: Signal<String>,
@@ -1028,35 +1007,102 @@ fn QueryLogPanel(
     let client_filter = RwSignal::new(String::new());
     let domain_filter = RwSignal::new(String::new());
     let blocked_only = RwSignal::new(false);
-    let log = RwSignal::new(Option::<BlockyQueryLogResponse>::None);
+    // The filters of the last search, which the feed uses.
+    let applied = RwSignal::new(QueryLogQuery::default());
+    let rows = RwSignal::new(Vec::<QueryRow>::new());
+    let next_key = StoredValue::new(0_u64);
+    let truncated = RwSignal::new(false);
+    let warnings = RwSignal::new(Vec::<String>::new());
+    let loaded = RwSignal::new(false);
     let error_msg = RwSignal::new(Option::<String>::None);
-    let loading = RwSignal::new(false);
+    let loading = RwSignal::new(true);
     let config_changed = use_config_changed();
 
+    // Following adds each new query at the top as Blocky logs it. Paused, the
+    // list stays still; resuming catches up from where it stopped. A search
+    // while paused reads once.
+    let following = RwSignal::new(true);
+    let search_once = RwSignal::new(true);
+    let active = Memo::new(move |_| following.get() || search_once.get());
+    let cursor = StoredValue::new(None::<String>);
+
+    let number = move |entries: Vec<BlockyQueryLogEntry>| -> Vec<QueryRow> {
+        entries
+            .into_iter()
+            .map(|entry| {
+                let key = next_key.get_value();
+                next_key.set_value(key + 1);
+                QueryRow { key, entry }
+            })
+            .collect()
+    };
+
+    use_feed::<DnsQueryLogFeed>(
+        move || {
+            let filter = applied.get();
+            (!token.get().is_empty() && active.get()).then(|| DnsQueryLogParams {
+                client: filter.client,
+                domain: filter.domain,
+                blocked_only: filter.blocked_only,
+                after: cursor.get_value(),
+            })
+        },
+        move |event| match event {
+            FeedEvent::Update(response) => {
+                let fresh = number(response.entries);
+                if cursor.get_value().is_none() {
+                    rows.set(fresh);
+                    truncated.set(response.truncated);
+                    warnings.set(response.warnings);
+                } else {
+                    rows.update(|rows| {
+                        let kept = std::mem::take(rows);
+                        *rows = fresh;
+                        rows.extend(kept);
+                        rows.truncate(QUERY_LOG_ROWS);
+                    });
+                    if response.truncated {
+                        truncated.set(true);
+                    }
+                    warnings.update(|known| {
+                        for warning in response.warnings {
+                            if !known.contains(&warning) {
+                                known.push(warning);
+                            }
+                        }
+                    });
+                }
+                if response.next_cursor.is_some() {
+                    cursor.set_value(response.next_cursor);
+                }
+                error_msg.set(None);
+                loaded.set(true);
+                loading.set(false);
+                search_once.set(false);
+            }
+            FeedEvent::Error(e) => {
+                error_msg.set(Some(e));
+                loading.set(false);
+                search_once.set(false);
+            }
+            FeedEvent::Ended => {}
+        },
+    );
+
+    // Start over with the filters as they are now.
     let search = move || {
-        let token_val = token.get_untracked();
-        if token_val.is_empty() {
-            return;
-        }
-        let query = QueryLogQuery {
+        cursor.set_value(None);
+        rows.set(Vec::new());
+        loaded.set(false);
+        loading.set(true);
+        error_msg.set(None);
+        search_once.set(true);
+        applied.set(QueryLogQuery {
             client: client_filter.get_untracked(),
             domain: domain_filter.get_untracked(),
             blocked_only: blocked_only.get_untracked(),
-        };
-        loading.set(true);
-        error_msg.set(None);
-        spawn_local(async move {
-            match api::fetch_query_log(&token_val, &query).await {
-                Ok(response) => log.set(Some(response)),
-                Err(e) if e.contains("Unauthorized") => on_unauthorized.run(()),
-                Err(e) => error_msg.set(Some(e)),
-            }
-            loading.set(false);
         });
     };
-
-    // The first search runs when the tab opens.
-    search();
 
     // Adds the domain to the saved configuration, so that the change is
     // pending like any other. The saved configuration is read again first, and
@@ -1123,10 +1169,19 @@ fn QueryLogPanel(
                 <button type="submit" class=PRIMARY disabled=move || loading.get()>
                     {move || if loading.get() { "Searching..." } else { "Search" }}
                 </button>
+                <label class=CHECKBOX_LABEL>
+                    <input
+                        type="checkbox"
+                        class="mt-1 w-4 h-4"
+                        prop:checked=move || following.get()
+                        on:change=move |ev| following.set(event_target_checked(&ev))
+                    />
+                    <span>"Show new queries as they arrive"</span>
+                </label>
             </form>
 
             <p class=HELP>
-                "Up to 1000 of the most recent matching queries are shown. \"Allow\" asks how much of the domain to allow, then adds it to the allowed list of the client's first group; it is saved as a pending change, and it replaces unsaved edits on the other tabs."
+                "Up to 1000 of the most recent matching queries are shown, newest first. \"Allow\" asks how much of the domain to allow, then adds it to the allowed list of the client's first group; it is saved as a pending change, and it replaces unsaved edits on the other tabs."
             </p>
 
             <Show when=move || error_msg.get().is_some()>
@@ -1135,32 +1190,26 @@ fn QueryLogPanel(
                 </div>
             </Show>
 
-            {move || log.get().map(|response| {
-                let truncated = response.truncated;
-                let warnings = response.warnings.clone();
-                view! {
-                    <div class="space-y-2">
-                        {warnings.into_iter().map(|w| view! { <p class="text-sm text-amber-300">{w}</p> }).collect_view()}
-                        {truncated.then(|| view! {
-                            <p class="text-sm text-gray-400">"Only the most recent results are shown. Narrow the filters to see older queries."</p>
-                        })}
-                        <QueryLogTable entries=response.entries allow=allow />
-                    </div>
-                }
-            })}
+            <Show when=move || loaded.get()>
+                <div class="space-y-2">
+                    {move || warnings.get().into_iter().map(|w| view! { <p class="text-sm text-amber-300">{w}</p> }).collect_view()}
+                    <Show when=move || truncated.get()>
+                        <p class="text-sm text-gray-400">"Only the most recent results are shown. Narrow the filters to see older queries."</p>
+                    </Show>
+                    <QueryLogTable rows=rows allow=allow />
+                </div>
+            </Show>
         </div>
     }
 }
 
 #[component]
 fn QueryLogTable(
-    entries: Vec<BlockyQueryLogEntry>,
+    rows: RwSignal<Vec<QueryRow>>,
     allow: impl Fn(String, String) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
-    if entries.is_empty() {
-        return view! { <p class="text-gray-400">"No queries match these filters."</p> }.into_any();
-    }
-    // The client and domain of the row whose Allow button was pressed.
+    // The client and domain of the row whose Allow button was pressed. It
+    // lives outside the rows, so new queries arriving keep the dialog open.
     let pending = RwSignal::new(None::<(String, String)>);
     view! {
         {move || pending.get().map(|(client, domain)| view! {
@@ -1171,67 +1220,72 @@ fn QueryLogTable(
                 on_close=Callback::new(move |_| pending.set(None))
             />
         })}
-        <div class="overflow-x-auto">
-            <table class="min-w-full text-sm text-left">
-                <thead class="text-gray-400 border-b border-gray-700">
-                    <tr>
-                        <th class="py-2 pr-4">"Time"</th>
-                        <th class="py-2 pr-4">"Client"</th>
-                        <th class="py-2 pr-4">"Domain"</th>
-                        <th class="py-2 pr-4">"Type"</th>
-                        <th class="py-2 pr-4">"Result"</th>
-                        <th class="py-2 pr-4">"ms"</th>
-                        <th class="py-2"></th>
-                    </tr>
-                </thead>
-                <tbody class="text-gray-200">
-                    {entries
-                        .into_iter()
-                        .map(|entry| {
-                            let blocked = entry.blocked;
-                            let client_ip = entry.client_ip.clone();
-                            let domain = entry.domain.clone();
-                            let client_label = match &entry.client_name {
-                                Some(name) => format!("{name} ({})", entry.client_ip),
-                                None => entry.client_ip.clone(),
-                            };
-                            view! {
-                                <tr class="border-b border-gray-700/60">
-                                    <td class="py-2 pr-4 whitespace-nowrap">{entry.time}</td>
-                                    <td class="py-2 pr-4">{client_label}</td>
-                                    <td class="py-2 pr-4 break-all">{entry.domain}</td>
-                                    <td class="py-2 pr-4">{entry.question_type}</td>
-                                    <td class="py-2 pr-4">
-                                        {if blocked {
-                                            view! { <span class="text-red-300 font-semibold">"Blocked"</span> }.into_any()
-                                        } else {
-                                            view! { <span class="text-gray-400">{entry.response_type}</span> }.into_any()
-                                        }}
-                                    </td>
-                                    <td class="py-2 pr-4">{entry.duration_ms}</td>
-                                    <td class="py-2">
-                                        {blocked.then(|| view! {
-                                            <button
-                                                type="button"
-                                                class="px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded text-white"
-                                                on:click=move |_| pending.set(Some((client_ip.clone(), domain.clone())))
-                                            >
-                                                "Allow"
-                                            </button>
-                                        })}
-                                    </td>
-                                </tr>
+        <Show
+            when=move || rows.with(|rows| !rows.is_empty())
+            fallback=|| view! { <p class="text-gray-400">"No queries match these filters."</p> }
+        >
+            <div class="overflow-x-auto">
+                <table class="min-w-full text-sm text-left">
+                    <thead class="text-gray-400 border-b border-gray-700">
+                        <tr>
+                            <th class="py-2 pr-4">"Time"</th>
+                            <th class="py-2 pr-4">"Client"</th>
+                            <th class="py-2 pr-4">"Domain"</th>
+                            <th class="py-2 pr-4">"Type"</th>
+                            <th class="py-2 pr-4">"Result"</th>
+                            <th class="py-2 pr-4">"ms"</th>
+                            <th class="py-2"></th>
+                        </tr>
+                    </thead>
+                    <tbody class="text-gray-200">
+                        <For
+                            each=move || rows.get()
+                            key=|row| row.key
+                            children=move |row| {
+                                let entry = row.entry;
+                                let blocked = entry.blocked;
+                                let client_ip = entry.client_ip.clone();
+                                let domain = entry.domain.clone();
+                                let client_label = match &entry.client_name {
+                                    Some(name) => format!("{name} ({})", entry.client_ip),
+                                    None => entry.client_ip.clone(),
+                                };
+                                view! {
+                                    <tr class="border-b border-gray-700/60">
+                                        <td class="py-2 pr-4 whitespace-nowrap">{entry.time}</td>
+                                        <td class="py-2 pr-4">{client_label}</td>
+                                        <td class="py-2 pr-4 break-all">{entry.domain}</td>
+                                        <td class="py-2 pr-4">{entry.question_type}</td>
+                                        <td class="py-2 pr-4">
+                                            {if blocked {
+                                                view! { <span class="text-red-300 font-semibold">"Blocked"</span> }.into_any()
+                                            } else {
+                                                view! { <span class="text-gray-400">{entry.response_type}</span> }.into_any()
+                                            }}
+                                        </td>
+                                        <td class="py-2 pr-4">{entry.duration_ms}</td>
+                                        <td class="py-2">
+                                            {blocked.then(|| view! {
+                                                <button
+                                                    type="button"
+                                                    class="px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded text-white"
+                                                    on:click=move |_| pending.set(Some((client_ip.clone(), domain.clone())))
+                                                >
+                                                    "Allow"
+                                                </button>
+                                            })}
+                                        </td>
+                                    </tr>
+                                }
                             }
-                        })
-                        .collect_view()}
-                </tbody>
-            </table>
-        </div>
+                        />
+                    </tbody>
+                </table>
+            </div>
+        </Show>
     }
-    .into_any()
 }
 
-/// Asks how much of a blocked name to allow before saving the entry.
 #[component]
 fn AllowDialog(
     client: String,

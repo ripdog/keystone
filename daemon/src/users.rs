@@ -28,6 +28,19 @@ async fn get_users(State(state): State<Arc<AppState>>) -> Result<Json<UsersRespo
     Ok(Json(UsersResponse { users }))
 }
 
+/// Why `username` cannot be used, if it cannot. Usernames appear in logs and
+/// in every log line of the user's requests, so control characters, which
+/// could forge log lines, are refused as `keystonectl bootstrap-admin` does.
+fn username_error(username: &str) -> Option<&'static str> {
+    if username.is_empty() || username.len() > 50 {
+        Some("Username must be 1-50 characters")
+    } else if !keystone_core::validation::is_single_line(username) {
+        Some("Username must not contain control characters")
+    } else {
+        None
+    }
+}
+
 /// POST /users - Create or update a user
 async fn save_user(
     State(state): State<Arc<AppState>>,
@@ -35,11 +48,10 @@ async fn save_user(
 ) -> Result<Json<Res<SaveUser>>, AppError> {
     info!("Saving user: {}", request.username);
 
-    // Validate username
-    if request.username.is_empty() || request.username.len() > 50 {
+    if let Some(message) = username_error(&request.username) {
         return Ok(Json(SaveUserResponse {
             success: false,
-            message: "Username must be 1-50 characters".to_string(),
+            message: message.to_string(),
             user_id: None,
         }));
     }
@@ -127,4 +139,18 @@ async fn delete_user(
         success: true,
         message: "User deleted successfully".to_string(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::username_error;
+
+    #[test]
+    fn usernames_are_short_single_lines() {
+        assert_eq!(username_error("admin"), None);
+        assert!(username_error("").is_some());
+        assert!(username_error(&"a".repeat(51)).is_some());
+        assert!(username_error("admin\nINFO forged line").is_some());
+        assert!(username_error("bell\u{7}").is_some());
+    }
 }

@@ -1204,11 +1204,53 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Validate an untrusted file without writing to it: integrity, schema version
-/// and table classification. Runs before any migration or stripping.
+/// Validate an untrusted file without writing to it: schema objects, table
+/// classification, integrity and schema version. Runs before any migration or
+/// stripping.
+///
+/// The schema is vetted first, from `sqlite_master` alone, so no virtual table
+/// module (FTS, R*Tree, dbstat) ever reads attacker-supplied pages: the
+/// integrity check, which would call into those modules, runs only once the
+/// file is known to hold plain tables and indexes. The connection also refuses
+/// functions in schema expressions that SQLite does not mark harmless.
 async fn precheck_read_only(path: &Path) -> Result<()> {
-    let pool = open_sqlite(path, true).await?;
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(false)
+        .read_only(true)
+        .journal_mode(SqliteJournalMode::Delete)
+        .pragma("trusted_schema", "OFF");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .context("uploaded file is not a readable SQLite database")?;
     let result: Result<()> = async {
+        // Snapshots hold ordinary tables and their indexes only. Triggers,
+        // views and virtual tables have no place in an upload.
+        let other_objects: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type NOT IN ('table', 'index')
+                OR (type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%')",
+        )
+        .fetch_one(&pool)
+        .await
+        .context("uploaded file is not a readable SQLite database")?;
+        ensure!(
+            other_objects == 0,
+            "uploaded snapshot contains triggers, views or virtual tables, which snapshots never use"
+        );
+
+        // Retired tables are dropped when the file is migrated, which happens
+        // after this check, so an older snapshot may still hold them here.
+        let names = table_names(&pool).await?;
+        check_classified(
+            names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| !RETIRED_TABLES.contains(name)),
+        )?;
+
         let integrity: Vec<String> =
             sqlx::query_scalar("SELECT integrity_check FROM pragma_integrity_check")
                 .fetch_all(&pool)
@@ -1227,27 +1269,6 @@ async fn precheck_read_only(path: &Path) -> Result<()> {
         ensure!(
             applied <= newest_known,
             "uploaded snapshot uses schema version {applied}, newer than this daemon's {newest_known}"
-        );
-
-        // Retired tables are dropped when the file is migrated, which happens
-        // after this check, so an older snapshot may still hold them here.
-        let names = table_names(&pool).await?;
-        check_classified(
-            names
-                .iter()
-                .map(String::as_str)
-                .filter(|name| !RETIRED_TABLES.contains(name)),
-        )?;
-        // Snapshots hold tables and their indexes only. Triggers and views
-        // have no place in an upload, so they are refused outright.
-        let other_objects: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type NOT IN ('table', 'index')",
-        )
-        .fetch_one(&pool)
-        .await?;
-        ensure!(
-            other_objects == 0,
-            "uploaded snapshot contains triggers or views, which snapshots never use"
         );
         Ok(())
     }
@@ -2382,6 +2403,36 @@ pub(crate) mod tests {
 
         let error = import_snapshot(&db, &bytes, None).await.unwrap_err();
         assert!(error.to_string().contains("triggers"), "{error:#}");
+        assert_eq!(
+            std::fs::read_dir(scratch.snapshot_dir()).unwrap().count(),
+            before
+        );
+        assert!(list_snapshots(&db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn import_rejects_virtual_tables_before_reading_them() {
+        let scratch = Scratch::new();
+        let db = open(&scratch).await;
+        std::fs::create_dir_all(scratch.snapshot_dir()).unwrap();
+        let copy_path = scratch.snapshot_dir().join("vtab-copy.db");
+        sqlx::query("VACUUM INTO ?")
+            .bind(copy_path.to_str().unwrap())
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let copy = open_sqlite(&copy_path, false).await.unwrap();
+        sqlx::query("CREATE VIRTUAL TABLE notes USING fts5(body)")
+            .execute(&copy)
+            .await
+            .unwrap();
+        copy.close().await;
+        let bytes = std::fs::read(&copy_path).unwrap();
+        std::fs::remove_file(&copy_path).unwrap();
+        let before = std::fs::read_dir(scratch.snapshot_dir()).unwrap().count();
+
+        let error = import_snapshot(&db, &bytes, None).await.unwrap_err();
+        assert!(error.to_string().contains("virtual tables"), "{error:#}");
         assert_eq!(
             std::fs::read_dir(scratch.snapshot_dir()).unwrap().count(),
             before

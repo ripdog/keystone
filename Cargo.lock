@@ -1756,7 +1756,6 @@ dependencies = [
  "js-sys",
  "keystone-core",
  "leptos",
- "leptos_meta",
  "leptos_router",
  "psl",
  "serde",
@@ -1923,21 +1922,6 @@ dependencies = [
  "server_fn_macro",
  "syn 3.0.10",
  "uuid",
-]
-
-[[package]]
-name = "leptos_meta"
-version = "0.8.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "987b1a07addba2647da43c0689408cccc0f428236b714ea606127b9e347d35d8"
-dependencies = [
- "futures",
- "indexmap",
- "leptos",
- "or_poisoned",
- "send_wrapper",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]

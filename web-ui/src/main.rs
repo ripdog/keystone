@@ -37,6 +37,8 @@ use tokio::{
 #[cfg(feature = "server")]
 use tower_http::services::{ServeDir, ServeFile};
 #[cfg(feature = "server")]
+use tower_http::set_header::SetResponseHeaderLayer;
+#[cfg(feature = "server")]
 use tracing::{error, info, warn};
 
 #[cfg(feature = "server")]
@@ -185,14 +187,32 @@ async fn forward_connections(listener: TcpListener, target: SocketAddr, slots: A
 
 /// Serve real assets normally, but return the SPA entry point for client-side
 /// routes such as /interfaces/enp3s0. The API and health routes take priority.
+/// Headers added to every response. The admin page must never be framed by
+/// another page (clickjacking), browsers must not guess content types, and
+/// router URLs must not leak to the sites that LAN links lead to.
+#[cfg(feature = "server")]
+const SECURITY_HEADERS: &[(&str, &str)] = &[
+    ("x-frame-options", "DENY"),
+    ("content-security-policy", "frame-ancestors 'none'"),
+    ("x-content-type-options", "nosniff"),
+    ("referrer-policy", "no-referrer"),
+];
+
 #[cfg(feature = "server")]
 fn build_router(dist_dir: &std::path::Path) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/api/{*path}", any(proxy_to_daemon))
         .route("/health", get(health_check))
         .fallback_service(
             ServeDir::new(dist_dir).fallback(ServeFile::new(dist_dir.join("index.html"))),
-        )
+        );
+    for (name, value) in SECURITY_HEADERS {
+        router = router.layer(SetResponseHeaderLayer::if_not_present(
+            axum::http::HeaderName::from_static(name),
+            axum::http::HeaderValue::from_static(value),
+        ));
+    }
+    router
 }
 
 #[cfg(feature = "server")]
@@ -442,10 +462,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(asset.status(), StatusCode::OK);
+        let asset_headers = asset.headers().clone();
         assert_eq!(
             &asset.into_body().collect().await.unwrap().to_bytes()[..],
             b"console.log('app');"
         );
+
+        for (name, value) in SECURITY_HEADERS {
+            assert_eq!(asset_headers.get(*name).unwrap(), value, "{name}");
+        }
 
         let health = router
             .oneshot(

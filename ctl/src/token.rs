@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 /// Get the path to the token file
 pub fn get_token_path() -> Result<PathBuf> {
@@ -12,21 +13,38 @@ pub fn get_token_path() -> Result<PathBuf> {
         PathBuf::from(home).join(".local/state")
     };
 
+    // The directory holds a session token: only its owner may list it.
     let keystone_dir = state_dir.join("keystone");
-    fs::create_dir_all(&keystone_dir).context("Failed to create keystone state directory")?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&keystone_dir)
+        .context("Failed to create keystone state directory")?;
 
     Ok(keystone_dir.join("token"))
 }
 
 /// Save token to file with 0600 permissions
 pub fn save_token(token: &str) -> Result<()> {
-    let token_path = get_token_path()?;
-    fs::write(&token_path, token).context("Failed to write token file")?;
+    write_private(&get_token_path()?, token)
+}
 
-    // Set permissions to 0600 (owner read/write only)
-    fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600))
+/// Write `contents` to a file only its owner can read, at every moment: a new
+/// file is created 0600, and an existing one is narrowed before the token is
+/// written into it.
+fn write_private(path: &Path, contents: &str) -> Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .context("Failed to open token file")?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
         .context("Failed to set token file permissions")?;
-
+    file.set_len(0).context("Failed to truncate token file")?;
+    file.write_all(contents.as_bytes())
+        .context("Failed to write token file")?;
     Ok(())
 }
 
@@ -74,5 +92,19 @@ mod tests {
 
         let token = get_token(None).expect("get_token");
         assert_eq!(token, "abc123");
+    }
+
+    #[test]
+    fn an_existing_readable_token_file_is_made_private_before_writing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("token");
+        fs::write(&path, "old-and-much-longer-token").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_private(&path, "new").unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

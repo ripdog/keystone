@@ -744,7 +744,7 @@ mod tests {
     #[tokio::test]
     async fn a_diagnostic_is_started_and_read_over_http() {
         let app: Router = routes().with_state(Arc::new(crate::AppState::new(
-            Arc::new(crate::auth::AuthManager::new(&[7; 32])),
+            Arc::new(crate::auth::AuthManager::new(&[7; 32]).unwrap()),
             crate::db::Database::new_in_memory().await.unwrap(),
             Arc::new(crate::firewall::FirewallApplyManager::new(
                 Arc::new(crate::db::Database::new_in_memory().await.unwrap()),

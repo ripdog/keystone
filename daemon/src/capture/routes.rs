@@ -154,7 +154,7 @@ mod tests {
             networkd,
         ));
         let state = Arc::new(crate::AppState::new(
-            Arc::new(crate::auth::AuthManager::new(&[7; 32])),
+            Arc::new(crate::auth::AuthManager::new(&[7; 32]).unwrap()),
             db,
             firewall,
         ));

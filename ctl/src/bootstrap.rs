@@ -1,10 +1,7 @@
 //! Root-only, one-time administrator provisioning. This cannot be reached over HTTP.
 
 use anyhow::{Context, Result, bail};
-use argon2::{
-    Argon2, PasswordHasher,
-    password_hash::{SaltString, rand_core::OsRng},
-};
+use argon2::{Argon2, PasswordHasher};
 use nix::unistd::Uid;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::{fs, os::unix::fs::PermissionsExt, str::FromStr};
@@ -43,9 +40,9 @@ pub async fn run(username: &str) -> Result<()> {
     fs::set_permissions(DB_PATH, fs::Permissions::from_mode(0o600))?;
     sqlx::migrate!("../daemon/migrations").run(&pool).await?;
 
-    let salt = SaltString::generate(&mut OsRng);
+    // A random salt is drawn from the OS RNG.
     let hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map_err(|e| anyhow::anyhow!("Password hashing failed: {e}"))?
         .to_string();
 

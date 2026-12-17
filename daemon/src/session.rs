@@ -633,7 +633,7 @@ mod tests {
 
     #[test]
     fn a_cookie_session_needs_its_request_token() {
-        let auth = AuthManager::new(&[1; 32]);
+        let auth = AuthManager::new(&[1; 32]).unwrap();
         let token = issue(&auth, Some("page-secret"));
         let cookie = format!("theme=dark; {SESSION_COOKIE}={token}");
 
@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn a_bearer_session_is_accepted_only_as_a_bearer() {
-        let auth = AuthManager::new(&[1; 32]);
+        let auth = AuthManager::new(&[1; 32]).unwrap();
         let token = issue(&auth, None);
         let bearer = format!("Bearer {token}");
         assert!(session_claims(&auth, &headers(&[("authorization", &bearer)])).is_some());

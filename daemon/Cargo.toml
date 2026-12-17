@@ -37,14 +37,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 # Unix utilities
-nix = { version = "0.30.1", features = ["user", "fs"] }
+nix = { version = "0.32", features = ["user", "fs"] }
 
 # Authentication
 argon2.workspace = true
 # ntfy's account passwords must be bcrypt hashes.
-bcrypt = "0.17"
-# OS RNG for Argon2 password salts.
-password-hash = { version = "0.5", features = ["getrandom"] }
+bcrypt = "0.19"
 jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 rand.workspace = true
 toml = "1.1"
@@ -58,7 +56,7 @@ quick-xml = "0.42"
 uuid = { version = "1.11", features = ["v4"] }
 
 # Line diffs of generated configuration
-similar = "2.7"
+similar = "3.3"
 
 # Systemd D-Bus client
 zbus_systemd = { version = "0.26201", features = ["systemd1"] }

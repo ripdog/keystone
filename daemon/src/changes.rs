@@ -1363,7 +1363,7 @@ mod tests {
 
     fn app(db: &Database, firewall: Arc<FirewallApplyManager>) -> Router {
         let state = Arc::new(AppState::new(
-            Arc::new(AuthManager::new(&[7; 32])),
+            Arc::new(AuthManager::new(&[7; 32]).unwrap()),
             db.clone(),
             firewall.clone(),
         ));

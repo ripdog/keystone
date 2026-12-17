@@ -159,7 +159,7 @@ mod tests {
         ));
         firewall.seed_pending_for_test("live", u64::MAX / 2).await;
         let state = Arc::new(crate::AppState::new(
-            Arc::new(AuthManager::new(&[7; 32])),
+            Arc::new(AuthManager::new(&[7; 32]).unwrap()),
             db.clone(),
             firewall.clone(),
         ));
